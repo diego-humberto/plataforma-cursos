@@ -126,17 +126,22 @@ export default function TiptapEditor({
   useEffect(() => {
     if (!editor) return;
     const current = editor.getHTML();
-    // Only reset if the external content is empty (clear after save)
-    // or if it's fundamentally different (switching notes)
-    if (content === "" && current !== "<p></p>") {
-      editor.commands.clearContent();
-    } else if (
-      content !== "" &&
-      content !== current &&
-      content !== "<p></p>"
-    ) {
-      editor.commands.setContent(content);
+    if (content === current) return;
+
+    // Limpar após salvar (funciona mesmo com o editor focado)
+    if (content === "") {
+      if (current !== "<p></p>") {
+        editor.commands.clearContent();
+      }
+      return;
     }
+
+    // Nunca sobrescrever enquanto o usuário digita: o estado do pai fica um
+    // render atrás do editor, e um setContent no meio da digitação reseta o
+    // documento (cursor pula e sobram parágrafos vazios a cada Enter)
+    if (editor.isFocused) return;
+
+    editor.commands.setContent(content);
   }, [content, editor]);
 
   if (!editor) return null;

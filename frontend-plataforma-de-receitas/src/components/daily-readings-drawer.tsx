@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileText, Plus, Trash2, ExternalLink, X } from "lucide-react";
+import { AppWindow, FileText, Plus, Trash2, ExternalLink, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/sheet";
 import useApiUrl from "@/hooks/useApiUrl";
 import useDailyReadings from "@/hooks/useDailyReadings";
+import { getPdfOpenApp } from "@/utils/pdf-open-app";
 import { toast } from "sonner";
 
 export function DailyReadingsDrawer({ customTrigger }: { customTrigger?: React.ReactNode } = {}) {
@@ -40,6 +41,16 @@ export function DailyReadingsDrawer({ customTrigger }: { customTrigger?: React.R
 
   const handleOpen = async (path: string) => {
     try {
+      const appPath = getPdfOpenApp();
+      if (appPath) {
+        // Programa configurado nas Configurações
+        await fetch(`${apiUrl}/api/open-file`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path, app_path: appPath }),
+        });
+        return;
+      }
       await fetch(`${apiUrl}/api/daily-readings/open`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -55,6 +66,21 @@ export function DailyReadingsDrawer({ customTrigger }: { customTrigger?: React.R
       await remove(path);
     } catch {
       toast.error("Erro ao remover PDF.");
+    }
+  };
+
+  // Botão direito: diálogo nativo "Abrir com..." para escolher o programa
+  const handleChooseApp = async (e: React.MouseEvent, path: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      await fetch(`${apiUrl}/api/open-file`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, choose_app: true }),
+      });
+    } catch {
+      toast.error("Erro ao abrir o seletor de programa.");
     }
   };
 
@@ -80,7 +106,7 @@ export function DailyReadingsDrawer({ customTrigger }: { customTrigger?: React.R
             Leituras Diárias
           </SheetTitle>
           <SheetDescription>
-            PDFs para leitura diária. Clique para abrir.
+            PDFs para leitura diária. Clique para abrir · ícone de janela escolhe o programa.
           </SheetDescription>
         </SheetHeader>
 
@@ -98,6 +124,7 @@ export function DailyReadingsDrawer({ customTrigger }: { customTrigger?: React.R
               key={reading.path}
               className="flex items-start gap-2 px-3 py-3 rounded-lg hover:bg-accent/50 transition-colors group cursor-pointer"
               onClick={() => handleOpen(reading.path)}
+              onContextMenu={(e) => handleChooseApp(e, reading.path)}
             >
               <FileText className="h-4 w-4 text-orange-400 shrink-0 mt-0.5" />
               <div className="flex-1 min-w-0">
@@ -108,6 +135,15 @@ export function DailyReadingsDrawer({ customTrigger }: { customTrigger?: React.R
               </div>
               <div className="flex items-center gap-0.5 shrink-0 mt-0.5">
                 <ExternalLink className="h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100" />
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
+                  title="Abrir com... (escolher programa)"
+                  onClick={(e) => handleChooseApp(e, reading.path)}
+                >
+                  <AppWindow className="h-3.5 w-3.5" />
+                </Button>
                 <Button
                   size="icon"
                   variant="ghost"

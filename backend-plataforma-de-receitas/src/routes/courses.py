@@ -198,6 +198,18 @@ def rescan_course(course_id):
     return jsonify({'message': 'Reescaneamento iniciado', 'courseId': course.id})
 
 
+@bp.route('/api/courses/<int:course_id>/empty-dirs', methods=['GET'])
+def get_course_empty_dirs(course_id):
+    """Pastas divisórias (sem arquivos) do curso — exibidas como cabeçalhos
+    visuais na árvore de aulas."""
+    course = Course.query.get_or_404(course_id)
+    try:
+        dirs = json.loads(course.empty_dirs) if course.empty_dirs else []
+    except (json.JSONDecodeError, TypeError):
+        dirs = []
+    return jsonify(dirs)
+
+
 @bp.route('/api/courses/<int:course_id>/check-updates', methods=['GET'])
 def check_course_updates(course_id):
     """Compara arquivos suportados no disco vs aulas ativas no banco.

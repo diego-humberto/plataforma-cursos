@@ -37,6 +37,7 @@ class Course(db.Model):
     fileCover = db.Column(db.String(255), nullable=True)
     urlCover = db.Column(db.String(255), nullable=True)
     isFavorite = db.Column(db.Integer, default=0)
+    empty_dirs = db.Column(db.Text, nullable=True)  # JSON: pastas divisórias sem arquivos (cabeçalhos visuais)
 
     def get_all_paths(self):
         """Retorna path principal + extra_paths como lista."""
@@ -130,6 +131,14 @@ with app.app_context():
     except Exception:
         db.session.rollback()
         db.session.execute(db.text("ALTER TABLE course ADD COLUMN extra_paths TEXT"))
+        db.session.commit()
+
+    # Migração: adicionar coluna empty_dirs se não existir
+    try:
+        db.session.execute(db.text("SELECT empty_dirs FROM course LIMIT 1"))
+    except Exception:
+        db.session.rollback()
+        db.session.execute(db.text("ALTER TABLE course ADD COLUMN empty_dirs TEXT"))
         db.session.commit()
 
     # Migração: adicionar coluna is_active se não existir
