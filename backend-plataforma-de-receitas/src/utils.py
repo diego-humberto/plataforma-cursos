@@ -41,6 +41,42 @@ def count_files_recursive(directory):
     return total
 
 
+def _collect_empty_dirs(directory, hierarchy_prefix, result):
+    """Percorre a árvore e adiciona a `result` o caminho (formato módulo,
+    com '/') de todo diretório cuja subárvore não tem nenhum arquivo
+    suportado. Retorna True se a subárvore tem conteúdo. Essas pastas são
+    divisórias visuais (cabeçalhos) usadas pelos cursos para separar matérias."""
+    has_content = False
+    try:
+        entries = list(os.scandir(directory))
+    except PermissionError:
+        return False
+    for entry in entries:
+        if entry.is_dir():
+            child_prefix = f"{hierarchy_prefix}/{entry.name}" if hierarchy_prefix else entry.name
+            if _collect_empty_dirs(entry.path, child_prefix, result):
+                has_content = True
+        elif entry.is_file() and entry.name.lower().endswith(SUPPORTED_EXTENSIONS):
+            has_content = True
+    if not has_content and hierarchy_prefix:
+        result.append(hierarchy_prefix)
+    return has_content
+
+
+def find_empty_dirs(paths):
+    """Retorna apenas as pastas vazias mais externas (sem incluir filhas de
+    pastas já vazias) de todos os caminhos do curso."""
+    collected = []
+    for path in paths:
+        if os.path.isdir(path):
+            _collect_empty_dirs(path, "", collected)
+    empty_set = set(collected)
+    return sorted(
+        d for d in collected
+        if '/' not in d or d.rsplit('/', 1)[0] not in empty_set
+    )
+
+
 def list_and_register_lessons(course_path, course_id, extra_paths=None):
     lock = get_scan_lock(course_id)
     if not lock.acquire(blocking=False):
@@ -55,6 +91,16 @@ def list_and_register_lessons(course_path, course_id, extra_paths=None):
             file_path = lesson.video_url or lesson.pdf_url
             if file_path:
                 existing_by_path[file_path] = lesson
+
+        # Índice por posição relativa (pasta dentro do curso + nome do arquivo).
+        # Se a pasta raiz foi renomeada/movida (ex.: D:\PCPE -> D:\PC), o
+        # caminho absoluto muda mas a posição relativa não: reaproveitar a
+        # mesma aula preserva id, progresso e anotações — e evita rodar o
+        # ffprobe de novo em todos os vídeos (scan de minutos).
+        existing_by_relpos = {}
+        for file_path, lesson in existing_by_path.items():
+            key = (lesson.module or "", os.path.basename(file_path))
+            existing_by_relpos.setdefault(key, []).append(lesson)
 
         # Coletar todos os paths para escanear
         all_paths = [course_path]
@@ -71,12 +117,16 @@ def list_and_register_lessons(course_path, course_id, extra_paths=None):
 
         for path in all_paths:
             if os.path.isdir(path):
-                _merge_lessons_in_directory(path, course_id, "", existing_by_path, found_file_paths)
+                _merge_lessons_in_directory(path, course_id, "", existing_by_path, found_file_paths, existing_by_relpos)
 
         # Soft delete: desativar lições cujos arquivos não existem mais no disco
         for file_path, lesson in existing_by_path.items():
             if file_path not in found_file_paths:
                 lesson.is_active = 0
+
+        # Pastas divisórias (sem arquivos): exibidas como cabeçalhos na sidebar
+        if course:
+            course.empty_dirs = json.dumps(find_empty_dirs(all_paths), ensure_ascii=False)
 
         db.session.commit()
 
@@ -106,7 +156,26 @@ def _find_subtitles_for_video(video_path):
     return json.dumps(found) if found else None
 
 
-def _merge_lessons_in_directory(directory, course_id, hierarchy_prefix, existing_by_path, found_file_paths):
+def _claim_moved_lesson(existing_by_relpos, existing_by_path, module, filename, new_path, is_pdf):
+    """Aula existente na mesma posição relativa cujo arquivo antigo sumiu do
+    disco (pasta raiz renomeada/movida): aponta a aula para o caminho novo."""
+    candidates = (existing_by_relpos or {}).get((module, filename))
+    if not candidates:
+        return None
+    for i, lesson in enumerate(candidates):
+        old_path = lesson.video_url or lesson.pdf_url
+        if not old_path or old_path == new_path or os.path.exists(old_path):
+            continue
+        candidates.pop(i)
+        existing_by_path.pop(old_path, None)
+        existing_by_path[new_path] = lesson
+        lesson.video_url = "" if is_pdf else new_path
+        lesson.pdf_url = new_path if is_pdf else ""
+        return lesson
+    return None
+
+
+def _merge_lessons_in_directory(directory, course_id, hierarchy_prefix, existing_by_path, found_file_paths, existing_by_relpos=None):
     try:
         entries = list(os.scandir(directory))
     except PermissionError:
@@ -117,7 +186,7 @@ def _merge_lessons_in_directory(directory, course_id, hierarchy_prefix, existing
     for entry in entries:
         if entry.is_dir():
             new_hierarchy_prefix = f"{hierarchy_prefix}/{entry.name}" if hierarchy_prefix else entry.name
-            _merge_lessons_in_directory(entry.path, course_id, new_hierarchy_prefix, existing_by_path, found_file_paths)
+            _merge_lessons_in_directory(entry.path, course_id, new_hierarchy_prefix, existing_by_path, found_file_paths, existing_by_relpos)
         elif entry.is_file() and entry.name.lower().endswith(SUPPORTED_EXTENSIONS):
             title = os.path.splitext(entry.name)[0]
             is_pdf = entry.name.lower().endswith(".pdf")
@@ -134,6 +203,9 @@ def _merge_lessons_in_directory(directory, course_id, hierarchy_prefix, existing
             is_document = entry.name.lower().endswith((".pdf", ".txt", ".html"))
             if not is_document:
                 subtitle_json = _find_subtitles_for_video(file_path)
+
+            if file_path not in existing_by_path:
+                _claim_moved_lesson(existing_by_relpos, existing_by_path, hierarchy_prefix, entry.name, file_path, is_pdf)
 
             if file_path in existing_by_path:
                 # Lição existente: preservar progresso e notas, atualizar hierarquia
@@ -154,13 +226,19 @@ def _merge_lessons_in_directory(directory, course_id, hierarchy_prefix, existing
                 video_url = "" if is_pdf else file_path
                 pdf_url = file_path if is_pdf else ""
 
-                donor = Lesson.query.filter(
-                    Lesson.course_id != course_id,
-                    db.or_(
-                        db.and_(Lesson.video_url == file_path, Lesson.video_url != ""),
-                        db.and_(Lesson.pdf_url == file_path, Lesson.pdf_url != "")
-                    )
-                ).first()
+                # no_autoflush: o autoflush desta query gravaria as aulas pendentes
+                # e abriria a transação de escrita — o SQLite ficaria travado
+                # durante os ffprobe seguintes até o commit do lote, e o player
+                # não conseguia salvar o progresso enquanto o scan rodava.
+                # (O donor é de outro curso, então as pendentes não importam.)
+                with db.session.no_autoflush:
+                    donor = Lesson.query.filter(
+                        Lesson.course_id != course_id,
+                        db.or_(
+                            db.and_(Lesson.video_url == file_path, Lesson.video_url != ""),
+                            db.and_(Lesson.pdf_url == file_path, Lesson.pdf_url != "")
+                        )
+                    ).first()
 
                 if donor:
                     progressStatus = donor.progressStatus
@@ -188,10 +266,10 @@ def _merge_lessons_in_directory(directory, course_id, hierarchy_prefix, existing
                     is_active=1
                 )
                 db.session.add(lesson)
-                db.session.flush()  # Para obter lesson.id
 
                 # Copiar notas do donor
                 if donor:
+                    db.session.flush()  # Para obter lesson.id (só quando precisa)
                     donor_notes = Note.query.filter_by(lesson_id=donor.id).all()
                     for note in donor_notes:
                         new_note = Note(

@@ -14,7 +14,7 @@ import {
 
 import { toast } from "sonner";
 import ProgressCard from "../progress-card";
-import { CheckCircle2, ChevronDown, ChevronRight, FolderOpen, Paperclip, FileText, MoreVertical, ExternalLink, Link2, Plus, Pencil, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, ChevronDown, ChevronRight, FolderOpen, Paperclip, FileText, MoreVertical, ExternalLink, Link2, Plus, Pencil, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
@@ -31,6 +31,8 @@ import { createModuleLink, updateModuleLink, deleteModuleLink, getDistinctLabels
 
 type Props = {
   modules: NestedModules;
+  /** Pastas divisórias (sem arquivos) exibidas como cabeçalhos visuais */
+  emptyDirs?: string[];
   onToggleLesson: (lessonId: number, isCompleted: boolean) => void;
   onBatchToggle?: (lessonIds: number[], isCompleted: boolean) => void;
   courseId: string;
@@ -119,6 +121,12 @@ function toGroupedNodes(entries: [string, Lesson[]][]): GroupedNode[] {
   return tree.map(nodeToGrouped);
 }
 
+// Valores dos accordions derivados do NOME da pasta, não do índice: durante o
+// scan pastas novas entram no meio da lista ordenada — com índice, a seção
+// aberta passava a ser outra e o item sob o mouse trocava antes do clique.
+const sectionValueOf = (sectionTitle: string) => `section:${sectionTitle}`;
+const groupValueOf = (sectionTitle: string, nodeTitle: string) => `group:${sectionTitle}/${nodeTitle}`;
+
 // --- Renderização progressiva ---
 // Módulos grandes (400+ aulas) travavam ao expandir porque todos os itens
 // eram montados de uma vez. Renderiza os primeiros imediatamente (suficiente
@@ -149,6 +157,24 @@ function ProgressiveList({
   return <>{items.slice(0, count).map((lesson, i) => renderItem(lesson, i))}</>;
 }
 
+/** Cabeçalho divisório: pasta sem arquivos usada pelo curso para separar matérias */
+function DividerHeader({ title, small = false }: { title: string; small?: boolean }) {
+  return (
+    <div className="flex items-center gap-2 px-3 pt-4 pb-1">
+      <span
+        className={cn(
+          "font-bold uppercase tracking-wide text-purple-600 dark:text-purple-400 shrink-0 max-w-[80%] truncate",
+          small ? "text-[10px]" : "text-[11px]"
+        )}
+        title={title}
+      >
+        {title.replace(/^\d+\.\s*/, "")}
+      </span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
 function getSubfolderIcon(name: string) {
   const lower = name.toLowerCase();
   if (lower.includes("anexo")) return Paperclip;
@@ -169,7 +195,7 @@ function findSubFolderPathToLesson(node: GroupedNode, lessonId: number, keyPrefi
 
 // --- Component ---
 
-export default function ModuleList({ modules, onToggleLesson, onBatchToggle, courseId, moduleLinks = {}, onModuleLinksChange, apiUrl }: Props) {
+export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, onBatchToggle, courseId, moduleLinks = {}, onModuleLinksChange, apiUrl }: Props) {
   const { selectLesson, selectedLesson } = useSelectedLesson();
   const activeLessonRef = useRef<HTMLDivElement>(null);
 
@@ -267,13 +293,20 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
 
   // Pré-computar groupedNodes para todas as seções (evita recálculo a cada render)
   const sectionGroupedNodes = useMemo(() =>
-    sortedSections.map(([, subgroups]) => {
-      const subgroupEntries = Object.entries(subgroups).sort((a, b) =>
+    sortedSections.map(([sectionTitle, subgroups]) => {
+      const subgroupEntries = Object.entries(subgroups);
+      // Pastas divisórias desta seção viram nós sem aulas (cabeçalhos)
+      for (const dir of emptyDirs) {
+        if (dir.startsWith(sectionTitle + "/")) {
+          subgroupEntries.push([dir.slice(sectionTitle.length + 1), []]);
+        }
+      }
+      subgroupEntries.sort((a, b) =>
         a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: "base" })
       );
       return toGroupedNodes(subgroupEntries);
     }),
-    [sortedSections]
+    [sortedSections, emptyDirs]
   );
 
   // Estado controlado: seções abertas (outer accordion)
@@ -292,17 +325,97 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
     });
   }, []);
 
+  // --- Centralizar a aula ativa na sidebar ---
+  // Corretor iterativo: com content-visibility e listas grandes a geometria
+  // é estimada — um scroll único cai fora do centro. Verifica e corrige até
+  // estabilizar. Para imediatamente se o usuário rolar/arrastar a sidebar,
+  // para não "puxar" a lista de volta enquanto ele procura outra aula.
+  const cancelCenteringRef = useRef<(() => void) | null>(null);
+
+  const startCentering = useCallback(() => {
+    cancelCenteringRef.current?.();
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const onUserInteraction = (e: Event) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.("[data-course-sidebar]")) cancel();
+    };
+    const listenerEvents = ["wheel", "touchstart", "mousedown", "keydown"] as const;
+
+    function cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      listenerEvents.forEach((ev) => document.removeEventListener(ev, onUserInteraction, true));
+      if (cancelCenteringRef.current === cancel) cancelCenteringRef.current = null;
+    }
+
+    const step = (attempt: number) => {
+      if (cancelled) return;
+      if (attempt > 16) return cancel();
+      // 1ª passada: rápida e suave; depois da animação, correções instantâneas
+      const delay = attempt === 0 ? 50 : attempt === 1 ? 500 : 150;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        const el = activeLessonRef.current;
+        // Item ainda não montado (montagem progressiva) ou lista oculta
+        // (aba Anotações ativa: rects zerados) — tentar de novo
+        if (!el || !el.offsetParent) return step(attempt + 1);
+        const container = el.closest<HTMLElement>("[data-course-sidebar]");
+        if (!container) return cancel();
+        const elRect = el.getBoundingClientRect();
+        const cRect = container.getBoundingClientRect();
+        const offset = elRect.top - cRect.top - cRect.height / 2 + elRect.height / 2;
+        if (Math.abs(offset) > 8) {
+          container.scrollBy({ top: offset, behavior: attempt === 0 ? "smooth" : "auto" });
+          step(attempt + 1);
+        } else if (attempt < 8) {
+          // Já centralizado, mas seguir conferindo por ~1s: seções abrindo
+          // ainda podem deslocar o layout logo após a seleção
+          step(attempt + 1);
+        } else {
+          cancel();
+        }
+      }, delay);
+    };
+
+    listenerEvents.forEach((ev) =>
+      document.addEventListener(ev, onUserInteraction, { capture: true, passive: true })
+    );
+    cancelCenteringRef.current = cancel;
+    step(0);
+  }, []);
+
+  useEffect(() => () => cancelCenteringRef.current?.(), []);
+
+  // Aula selecionada por clique na própria lista: já está visível sob o
+  // mouse — não rolar (só seleções vindas de fora: autoplay, barra de aulas
+  // irmãs, "continuar de onde parou", popup de notas...)
+  const clickedLessonIdRef = useRef<number | null>(null);
+  // Última aula já tratada (abrir seção + centralizar). Refetch da lista
+  // (scan em andamento) ou marcar checkbox não devem repetir isso.
+  const handledLessonIdRef = useRef<number | null>(null);
+
   // Auto-abrir seção e subgrupo da aula selecionada
   useEffect(() => {
-    if (!selectedLesson) return;
+    if (!selectedLesson) {
+      handledLessonIdRef.current = null;
+      return;
+    }
+    if (handledLessonIdRef.current === selectedLesson.id) return;
 
     const activeSectionIndex = sortedSections.findIndex(([, subgroups]) =>
       Object.values(subgroups).flat().some((l) => l.id === selectedLesson.id)
     );
 
+    // Aula ainda não está na lista (carregando/filtrada): tentar quando mudar
     if (activeSectionIndex < 0) return;
+    handledLessonIdRef.current = selectedLesson.id;
 
-    const sectionValue = `section-${activeSectionIndex}`;
+    const sectionTitle = sortedSections[activeSectionIndex][0];
+    const sectionValue = sectionValueOf(sectionTitle);
 
     // Abrir a seção se não estiver aberta
     setOpenSections((prev) =>
@@ -318,14 +431,13 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
     if (activeNodeIndex >= 0 && groupedNodes.length > 1) {
       setOpenGroups((prev) => ({
         ...prev,
-        [sectionValue]: `group-${activeSectionIndex}-${activeNodeIndex}`,
+        [sectionValue]: groupValueOf(sectionTitle, groupedNodes[activeNodeIndex].title),
       }));
     }
 
     // Auto-expandir sub-folders no caminho da aula selecionada (recursivo)
     if (activeNodeIndex >= 0) {
       const activeNode = groupedNodes[activeNodeIndex];
-      const sectionTitle = sortedSections[activeSectionIndex][0];
       const pathKeys = findSubFolderPathToLesson(activeNode, selectedLesson.id, `${sectionTitle}/${activeNode.title}`);
       if (pathKeys.length > 0) {
         setSubFolderState((prev) => {
@@ -342,51 +454,49 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
       }
     }
 
-    // Scroll até a aula ativa apenas dentro da sidebar (sem mover a página).
-    // Corretor iterativo: com content-visibility e listas grandes a geometria
-    // é estimada, e o vídeo carregando desloca o layout — um scroll único cai
-    // fora do centro. Verifica e corrige até estabilizar centralizado.
-    let cancelled = false;
-    const centerActiveLesson = (attempt: number) => {
-      if (cancelled || attempt > 16) return;
-      // 1ª passada: rápida e suave; depois da animação, correções instantâneas
-      const delay = attempt === 0 ? 50 : attempt === 1 ? 500 : 150;
-      setTimeout(() => {
-        if (cancelled) return;
-        const el = activeLessonRef.current;
-        if (!el) {
-          centerActiveLesson(attempt + 1);
-          return;
-        }
-        // Lista oculta (aba Anotações ativa): rects zerados fariam o walk
-        // escapar para o <html> e rolar a página — não scrollar
-        if (!el.offsetParent) {
-          centerActiveLesson(attempt + 1);
-          return;
-        }
-        let scrollParent = el.parentElement;
-        while (scrollParent && scrollParent.scrollHeight <= scrollParent.clientHeight) {
-          scrollParent = scrollParent.parentElement;
-        }
-        if (!scrollParent) return;
-        const elRect = el.getBoundingClientRect();
-        const parentRect = scrollParent.getBoundingClientRect();
-        const offset = elRect.top - parentRect.top - parentRect.height / 2 + elRect.height / 2;
-        if (Math.abs(offset) > 8) {
-          scrollParent.scrollBy({ top: offset, behavior: attempt === 0 ? "smooth" : "auto" });
-          centerActiveLesson(attempt + 1);
-        } else if (attempt < 8) {
-          // Já centralizado, mas seguir conferindo por ~1s: o player carregando
-          // ainda pode deslocar o layout logo após a seleção
-          centerActiveLesson(attempt + 1);
-        }
-      }, delay);
+    const fromListClick = clickedLessonIdRef.current === selectedLesson.id;
+    clickedLessonIdRef.current = null;
+    if (fromListClick) {
+      cancelCenteringRef.current?.();
+    } else {
+      startCentering();
+    }
+  }, [selectedLesson?.id, sortedSections, sectionGroupedNodes, startCentering]);
+
+  // Botão "Aula atual": aparece quando a aula ativa saiu da área visível
+  // da sidebar (o usuário rolou para ver outras) e leva de volta a ela
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [jumpDir, setJumpDir] = useState<"up" | "down" | null>(null);
+
+  const updateJumpDir = useCallback(() => {
+    const el = activeLessonRef.current;
+    const container = rootRef.current?.closest<HTMLElement>("[data-course-sidebar]");
+    if (!el || !container || !el.offsetParent) {
+      setJumpDir(null);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const c = container.getBoundingClientRect();
+    const STICKY_TABS_HEIGHT = 44;
+    setJumpDir(r.bottom < c.top + STICKY_TABS_HEIGHT ? "up" : r.top > c.bottom ? "down" : null);
+  }, []);
+
+  useEffect(() => {
+    const container = rootRef.current?.closest<HTMLElement>("[data-course-sidebar]");
+    if (!container) return;
+    let raf = 0;
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; updateJumpDir(); });
     };
-    centerActiveLesson(0);
+    container.addEventListener("scroll", onScroll, { passive: true });
+    // Reavaliar depois que seções abrem/fecham e a centralização assenta
+    const t = setTimeout(updateJumpDir, 900);
     return () => {
-      cancelled = true;
+      container.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+      clearTimeout(t);
     };
-  }, [selectedLesson?.id, sortedSections, sectionGroupedNodes]);
+  }, [updateJumpDir, selectedLesson?.id, openSections, openGroups, subFolderState]);
 
   const toggleAllLessons = useCallback((lessons: Lesson[], markCompleted: boolean) => {
     if (onBatchToggle) {
@@ -425,6 +535,7 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
           lesson={lesson}
           index={index}
           onSelect={() => {
+            clickedLessonIdRef.current = lesson.id;
             selectLesson(lesson);
           }}
           selectedLessonId={selectedLesson?.id}
@@ -445,6 +556,10 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
           renderItem={(lesson, i) => renderLessonItem(lesson, startCounter + i + 1)}
         />
         {node.subFolders.map((sub) => {
+          // Pasta divisória (sem aulas): renderizar como cabeçalho
+          if (sub.allLessons.length === 0) {
+            return <DividerHeader key={sub.title} title={sub.title} small />;
+          }
           const SubIcon = getSubfolderIcon(sub.title);
           const subAllCompleted = isAllCompleted(sub.allLessons);
           const subSomeCompleted = isSomeCompleted(sub.allLessons);
@@ -507,7 +622,7 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
   }
 
   return (
-    <div>
+    <div ref={rootRef}>
       <Accordion
         type="multiple"
         className="w-full"
@@ -524,7 +639,7 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
             const isSingleFlat = groupedNodes.length === 1 && groupedNodes[0].subFolders.length === 0;
             const sectionAllCompleted = isAllCompleted(allSectionLessons);
             const sectionSomeCompleted = isSomeCompleted(allSectionLessons);
-            const sectionValue = `section-${sectionIndex}`;
+            const sectionValue = sectionValueOf(sectionTitle);
 
             return (
               <AccordionItem
@@ -624,7 +739,11 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
                         setOpenGroups((prev) => ({ ...prev, [sectionValue]: val }))
                       }
                     >
-                      {groupedNodes.map((node, nodeIndex) => {
+                      {groupedNodes.map((node) => {
+                        // Pasta divisória (sem aulas): renderizar como cabeçalho
+                        if (node.allLessons.length === 0) {
+                          return <DividerHeader key={`header:${node.title}`} title={node.title} />;
+                        }
                         const nodeCompletion = calculateCompletionPercentage(node.allLessons);
                         const isCompleteNode = nodeCompletion === 100;
                         const isActiveNode = node.allLessons.some((l) => l.id === selectedLesson?.id);
@@ -640,8 +759,8 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
                                 ? "border-purple-500 bg-purple-50/30 dark:bg-purple-900/10"
                                 : "border-neutral-200 dark:border-neutral-700"
                             )}
-                            value={`group-${sectionIndex}-${nodeIndex}`}
-                            key={`group-${sectionIndex}-${nodeIndex}`}
+                            value={groupValueOf(sectionTitle, node.title)}
+                            key={groupValueOf(sectionTitle, node.title)}
                           >
                             <AccordionTrigger title={node.title} className="hover:no-underline py-3">
                               <div className="w-full space-y-1.5 px-1">
@@ -730,6 +849,21 @@ export default function ModuleList({ modules, onToggleLesson, onBatchToggle, cou
             );
           })}
       </Accordion>
+
+      {/* Atalho de volta para a aula ativa (fixo no rodapé da sidebar) */}
+      {jumpDir && (
+        // h-0 + items-end: não ocupa espaço na lista; o botão "sobe" a partir do rodapé
+        <div className="sticky bottom-3 z-20 h-0 flex items-end justify-center pointer-events-none">
+          <button
+            onClick={startCentering}
+            className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 rounded-full bg-purple-600 px-3 py-1.5 text-xs font-medium text-white shadow-lg hover:bg-purple-700 transition-colors"
+            title="Rolar até a aula que está tocando"
+          >
+            {jumpDir === "up" ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+            Aula atual
+          </button>
+        </div>
+      )}
 
       {/* Dialog para gerenciar links de questões */}
       <Dialog open={dialogModule !== null} onOpenChange={(open) => { if (!open) { setDialogModule(null); setEditingLink(null); } }}>

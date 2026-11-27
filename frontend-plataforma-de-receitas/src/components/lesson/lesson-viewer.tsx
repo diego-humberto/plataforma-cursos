@@ -295,6 +295,8 @@ export default function LessonViewer({
                   <button
                     onClick={dismissOverlay}
                     className="text-white/40 hover:text-white transition-colors -mt-0.5"
+                    title="Fechar"
+                    aria-label="Fechar"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -332,6 +334,10 @@ export default function LessonViewer({
                   <span className="text-[11px] text-white/50">Reprodução automática</span>
                   <button
                     onClick={toggleAutoPlay}
+                    role="switch"
+                    aria-checked={autoPlayNext}
+                    aria-label="Reprodução automática"
+                    title={autoPlayNext ? "Desativar reprodução automática" : "Ativar reprodução automática"}
                     className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${autoPlayNext ? "bg-green-500" : "bg-white/20"}`}
                   >
                     <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${autoPlayNext ? "translate-x-[19px]" : "translate-x-[3px]"}`} />
@@ -402,15 +408,17 @@ export default function LessonViewer({
             {siblingDocuments.length > 0 && (
               <button
                 onClick={() => setMateriaisOpen((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-[12px] font-medium rounded-md border transition-all ${
+                aria-expanded={materiaisOpen}
+                title={materiaisOpen ? "Ocultar materiais da aula" : "Mostrar materiais da aula"}
+                className={`inline-flex items-center gap-1.5 h-[30px] px-2 text-[12px] font-medium rounded-md border transition-all ${
                   materiaisOpen
-                    ? "bg-purple-500/10 border-purple-500/30 text-purple-400"
+                    ? "bg-purple-500/10 border-purple-500/30 text-purple-700 dark:text-purple-300"
                     : "border-border text-muted-foreground hover:bg-accent hover:text-foreground"
                 }`}
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Materiais</span>
-                <span className="inline-flex items-center justify-center h-[16px] min-w-[16px] px-1 rounded-full bg-purple-500/15 text-purple-400 text-[9px] font-bold">
+                <span className="inline-flex items-center justify-center h-[16px] min-w-[16px] px-1 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300 text-[9px] font-bold">
                   {siblingDocuments.length}
                 </span>
                 <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${materiaisOpen ? "rotate-180" : ""}`} />
@@ -441,7 +449,9 @@ export default function LessonViewer({
             }`}
           >
             <div className="border border-border rounded-lg overflow-hidden">
-              <div className="p-1">
+              {/* Rolagem interna: com muitos PDFs a lista era cortada pelo
+                  max-h do colapsável e os últimos ficavam inacessíveis */}
+              <div className="p-1 max-h-[460px] overflow-y-auto overscroll-contain">
                 {siblingDocuments.map((doc, i) => {
                   const ext = getFileExt(doc).toUpperCase();
                   return (

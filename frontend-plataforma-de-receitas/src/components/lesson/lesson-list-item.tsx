@@ -6,8 +6,13 @@ import api from "@/lib/api";
 import { toast } from "sonner";
 import useApiUrl from "@/hooks/useApiUrl";
 import useDailyReadings from "@/hooks/useDailyReadings";
+import { getPdfOpenApp } from "@/utils/pdf-open-app";
 import { cn } from "@/lib/utils";
-import { BookmarkCheck, BookmarkPlus, ExternalLink } from "lucide-react";
+import { AppWindow, BookmarkCheck, BookmarkPlus, ExternalLink } from "lucide-react";
+
+// Ações pequenas do card (abrir externamente, leituras): alvo de ~22px
+const ICON_BUTTON =
+  "p-1 -my-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors";
 
 type Props = {
   lesson: Lesson;
@@ -51,10 +56,16 @@ const LessonListItem = memo(function LessonListItem({
     onToggleCompleted(lesson.id, next);
   }
 
-  async function openExternally(e: React.MouseEvent) {
+  async function openExternally(e: React.MouseEvent, chooseApp = false) {
+    e.preventDefault();
     e.stopPropagation();
     try {
-      await api.post(`${apiUrl}/api/open-file`, { path: filePath });
+      await api.post(`${apiUrl}/api/open-file`, {
+        path: filePath,
+        choose_app: chooseApp,
+        // Programa configurado nas Configurações (só para PDFs)
+        app_path: !chooseApp && isPdf ? getPdfOpenApp() : "",
+      });
     } catch {
       toast.error("Erro ao abrir arquivo.");
     }
@@ -79,19 +90,33 @@ const LessonListItem = memo(function LessonListItem({
     }
   }
 
+  const isSelected = selectedLessonId === lesson.id;
+
   return (
+    // Card inteiro clicável (antes só o miolo: clicar na borda/padding não
+    // fazia nada e parecia que o clique "não pegou"). Botões internos e o
+    // checkbox param a propagação.
     <div
+      role="button"
+      tabIndex={0}
+      aria-current={isSelected ? "true" : undefined}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
       className={cn(
-        "flex items-start gap-3 w-full min-h-[3.5rem] my-1 px-3 py-3 border rounded-md transition-all hover:border-purple-500",
-        selectedLessonId === lesson.id
+        "flex items-start gap-3 w-full min-h-[3.5rem] my-1 px-3 py-3 border rounded-md transition-all cursor-pointer hover:border-purple-500",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60",
+        isSelected
           ? "border-purple-500 bg-purple-50 dark:bg-purple-900/20"
           : "border-border bg-card"
       )}
     >
-      <div
-        className="flex-1 cursor-pointer flex items-start gap-2 min-w-0"
-        onClick={onSelect}
-      >
+      <div className="flex-1 flex items-start gap-2 min-w-0">
         <span className="text-xs text-muted-foreground font-mono w-6 shrink-0 text-right mt-0.5">
           {index}
         </span>
@@ -120,25 +145,38 @@ const LessonListItem = memo(function LessonListItem({
             )}
 
             {isDocument && (
-              <button
-                onClick={openExternally}
-                className="p-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded transition-colors"
-                title="Abrir externamente"
-              >
-                <ExternalLink className="h-3 w-3 text-muted-foreground" />
-              </button>
+              <>
+                <button
+                  onClick={(e) => openExternally(e)}
+                  className={ICON_BUTTON}
+                  title="Abrir externamente"
+                  aria-label="Abrir externamente"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={(e) => openExternally(e, true)}
+                  className={ICON_BUTTON}
+                  title="Abrir com... (escolher programa)"
+                  aria-label="Abrir com... (escolher programa)"
+                >
+                  <AppWindow className="h-3.5 w-3.5" />
+                </button>
+              </>
             )}
 
             {isPdf && (
               <button
                 onClick={toggleDailyReading}
-                className="p-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded transition-colors"
+                className={ICON_BUTTON}
                 title={inReadings ? "Remover das Leituras Diárias" : "Adicionar às Leituras Diárias"}
+                aria-label={inReadings ? "Remover das Leituras Diárias" : "Adicionar às Leituras Diárias"}
+                aria-pressed={inReadings}
               >
                 {inReadings ? (
-                  <BookmarkCheck className="h-3 w-3 text-orange-500" />
+                  <BookmarkCheck className="h-3.5 w-3.5 text-orange-500" />
                 ) : (
-                  <BookmarkPlus className="h-3 w-3 text-muted-foreground" />
+                  <BookmarkPlus className="h-3.5 w-3.5" />
                 )}
               </button>
             )}
@@ -146,11 +184,20 @@ const LessonListItem = memo(function LessonListItem({
         </div>
       </div>
 
-      <Checkbox
-        checked={isCompleted}
-        onCheckedChange={toggleIsCompleted}
-        className="shrink-0 mt-0.5"
-      />
+      {/* Área de toque maior que o checkbox; não seleciona a aula */}
+      <div
+        className="shrink-0 -m-1.5 p-1.5"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <Checkbox
+          checked={isCompleted}
+          onCheckedChange={toggleIsCompleted}
+          className="mt-0.5"
+          title={isCompleted ? "Desmarcar como concluída" : "Marcar como concluída"}
+          aria-label={isCompleted ? "Desmarcar como concluída" : "Marcar como concluída"}
+        />
+      </div>
     </div>
   );
 }, (prev, next) => {

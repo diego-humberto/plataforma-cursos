@@ -20,6 +20,7 @@ interface CourseSidebarProps {
   lessonSearch: string;
   onLessonSearchChange: (value: string) => void;
   filteredModules: NestedModules;
+  emptyDirs?: string[];
   onToggleLesson: (lessonId: number, isCompleted: boolean) => void;
   onBatchToggle: (lessonIds: number[], isCompleted: boolean) => void;
   moduleLinks: ModuleLinks;
@@ -31,6 +32,8 @@ interface CourseSidebarProps {
   onNavigateToLesson: (id: number) => void;
   refreshTrigger?: number;
   className?: string;
+  /** Altura máxima em px (desktop: cabe na janela, sem rolagem dupla) */
+  maxHeight?: number;
 }
 
 export function CourseSidebar({
@@ -44,6 +47,7 @@ export function CourseSidebar({
   lessonSearch,
   onLessonSearchChange,
   filteredModules,
+  emptyDirs,
   onToggleLesson,
   onBatchToggle,
   moduleLinks,
@@ -55,11 +59,16 @@ export function CourseSidebar({
   onNavigateToLesson,
   refreshTrigger,
   className = "",
+  maxHeight,
 }: CourseSidebarProps) {
   return (
     <div
       ref={sidebarRef}
-      className={`max-h-screen bg-card rounded-md border overflow-y-scroll h-full ${className}`}
+      // Container de scroll da lista — usado pelo ModuleList para centralizar
+      // a aula ativa e detectar rolagem manual do usuário
+      data-course-sidebar
+      className={`max-h-screen bg-card rounded-md border overflow-y-scroll overscroll-contain h-full ${className}`}
+      style={maxHeight ? { maxHeight } : undefined}
     >
       {/* Header colapsável */}
       <button
@@ -67,7 +76,7 @@ export function CourseSidebar({
         className="w-full flex items-center justify-between px-4 py-3 hover:bg-accent/50 transition-colors"
       >
         <div className="text-left min-w-0 flex-1">
-          <h3 className="font-semibold text-sm truncate">{courseTitle}</h3>
+          <h3 className="font-semibold text-sm truncate" title={courseTitle}>{courseTitle}</h3>
         </div>
         {isSidebarHeaderOpen ? (
           <ChevronUp className="h-4 w-4 text-muted-foreground shrink-0 ml-2" />
@@ -122,6 +131,7 @@ export function CourseSidebar({
           {!lessonSearch && <LastWatchedCard courseId={courseId} />}
           <ModuleList
             modules={filteredModules}
+            emptyDirs={emptyDirs}
             onToggleLesson={onToggleLesson}
             onBatchToggle={onBatchToggle}
             courseId={courseId}

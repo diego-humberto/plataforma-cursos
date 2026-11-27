@@ -9,16 +9,38 @@ import { getModuleLinks, type ModuleLinks } from "@/services/moduleLinks";
 import api from "@/lib/api";
 import { sortLessons } from "@/utils/sort-lessons";
 import { setLastViewedLesson } from "@/utils/utils";
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
-import { ChevronRight, Home, Loader2 } from "lucide-react";
-import useScanProgress from "@/hooks/useScanProgress";
+import { ChevronRight, Home } from "lucide-react";
+import CourseScanStatus from "@/components/lesson/course-scan-status";
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle, useDefaultLayout, useGroupRef } from "react-resizable-panels";
 import LessonSkeleton from "@/components/lesson/lesson-skeleton";
 import { toast } from "sonner";
 import type { MediaPlayerInstance } from "@vidstack/react";
 
 const ACTIVE_TAB_KEY = "course-sidebar-tab";
+
+/** Listas já ordenadas são equivalentes para a UI (árvore, badges, checkboxes)? */
+function sameLessons(a: Lesson[], b: Lesson[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.isCompleted !== y.isCompleted ||
+      x.title !== y.title ||
+      x.module !== y.module ||
+      x.duration !== y.duration ||
+      x.video_url !== y.video_url ||
+      x.pdf_url !== y.pdf_url ||
+      (x.subtitle_urls?.length ?? 0) !== (y.subtitle_urls?.length ?? 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export default function CoursePage() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
@@ -63,11 +85,9 @@ export default function CoursePage() {
 
   const { fetchCompletion } = useCourseCompletion();
 
-  // Rescan em background (ex.: novo caminho extra adicionado na edição do curso):
-  // mostra progresso e recarrega as aulas automaticamente quando o scan termina.
-  const { activeScans, startScan } = useScanProgress();
-  const scanEntry = activeScans.find((s) => s.courseId === Number(courseId));
-  const isScanningThisCourse = !!scanEntry;
+  // Rescan em background: o banner/polling vive no <CourseScanStatus>, que só
+  // avisa aqui no início e no fim (evita re-render da página a cada poll).
+  const [isScanningThisCourse, setIsScanningThisCourse] = useState(false);
   const wasScanningRef = useRef(false);
 
   useEffect(() => {
@@ -86,26 +106,12 @@ export default function CoursePage() {
     return () => window.clearInterval(id);
   }, [isScanningThisCourse]);
 
-  // Auto-rescan: detecta arquivos novos no disco (ex.: download/cópia em
-  // andamento para a pasta do curso) e dispara o rescan sem clique manual.
-  useEffect(() => {
-    if (isScanningThisCourse) return;
-    const check = async () => {
-      try {
-        const res = await fetch(`${apiUrl}/api/courses/${courseId}/check-updates`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data.changed && !data.scanning) {
-          await fetch(`${apiUrl}/api/courses/${courseId}/rescan`, { method: "POST" });
-          startScan(Number(courseId));
-        }
-      } catch {
-        // backend offline — ignorar
-      }
-    };
-    const id = window.setInterval(check, 30000);
-    return () => window.clearInterval(id);
-  }, [apiUrl, courseId, isScanningThisCourse, startScan]);
+  // Pastas divisórias (sem arquivos) exibidas como cabeçalhos na sidebar
+  const [emptyDirs, setEmptyDirs] = useState<string[]>([]);
+
+  // Espelho do estado atual para comparar com o resultado dos refetches
+  const lessonsRef = useRef<Lesson[]>(lessons);
+  lessonsRef.current = lessons;
 
   async function onFetch(minimal: boolean = false) {
     try {
@@ -113,13 +119,29 @@ export default function CoursePage() {
         setIsLoading(true);
       }
 
+      api
+        .get<string[]>(`${apiUrl}/api/courses/${courseId}/empty-dirs`)
+        .then((r) =>
+          setEmptyDirs((prev) =>
+            prev.length === r.data.length && prev.every((d, i) => d === r.data[i]) ? prev : r.data
+          )
+        )
+        .catch(() => {});
+
       const lessons: Lesson[] = await getLessons(apiUrl, Number(courseId));
 
       sortLessons(lessons);
 
+      // Refetch durante o scan quase sempre devolve a mesma lista: manter o
+      // estado atual evita reconstruir a árvore de milhares de aulas (e o
+      // "pulo" da sidebar) a cada 5s
+      if (minimal && sameLessons(lessonsRef.current, lessons)) return;
+
       setLessons(lessons);
     } catch {
-      toast.error("Erro ao carregar aulas. Tente novamente.");
+      // Refetch silencioso (scan em andamento): não spammar toast a cada 5s
+      // nem apagar a lista que já está na tela
+      if (!minimal) toast.error("Erro ao carregar aulas. Tente novamente.");
     } finally {
       if (!minimal) {
         setIsLoading(false);
@@ -153,17 +175,8 @@ export default function CoursePage() {
     }
   }, [courseId, apiUrl]);
 
-  // Auto-scroll para aula ativa ao carregar
-  useEffect(() => {
-    if (!selectedLesson || !sidebarRef.current) return;
-    const scrollToActive = () => {
-      const activeEl = sidebarRef.current?.querySelector('[data-active-lesson="true"]');
-      activeEl?.scrollIntoView({ behavior: "smooth", block: "center" });
-    };
-    const t1 = setTimeout(scrollToActive, 300);
-    const t2 = setTimeout(scrollToActive, 700);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
-  }, [selectedLesson?.id]);
+  // (Centralizar a aula ativa na sidebar fica a cargo do ModuleList, que sabe
+  // se a seleção veio de um clique na própria lista e para ao rolar manual.)
 
   // Atualizar "última aula assistida" sempre que trocar de aula
   useEffect(() => {
@@ -422,6 +435,30 @@ export default function CoursePage() {
     });
   }, []);
 
+  // Nome do curso no cabeçalho da sidebar mesmo sem aula selecionada
+  const courseTitle = selectedLesson?.course_title ?? lessons[0]?.course_title;
+
+  // Desktop: a sidebar cabe na janela. Com max-h-screen ela começava ~140px
+  // abaixo do topo e o fim ficava fora da tela — rolagem dupla (página +
+  // lista) e o botão "Aula atual" (fixo no rodapé da lista) ficava invisível.
+  const [sidebarMaxHeight, setSidebarMaxHeight] = useState<number | undefined>();
+  useLayoutEffect(() => {
+    if (!isDesktop) {
+      setSidebarMaxHeight(undefined);
+      return;
+    }
+    const measure = () => {
+      const el = sidebarRef.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      setSidebarMaxHeight(Math.max(400, Math.floor(window.innerHeight - top - 16)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+    // Banner de scan e breadcrumb (muda com a aula) deslocam o topo da sidebar
+  }, [isDesktop, isLoading, isScanningThisCourse, selectedLesson?.id]);
+
   if (!courseId) {
     return "Sem id de curso";
   }
@@ -463,15 +500,11 @@ export default function CoursePage() {
         })}
       </nav>
 
-      {isScanningThisCourse && (
-        <div className="flex items-center gap-2 rounded-md bg-purple-500/10 px-3 py-1.5 text-xs text-purple-600 dark:text-purple-300">
-          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-          <span className="truncate">
-            Atualizando aulas… {scanEntry?.percentage ?? 0}%
-            {scanEntry?.current_module ? ` · ${scanEntry.current_module}` : ""}
-          </span>
-        </div>
-      )}
+      <CourseScanStatus
+        courseId={Number(courseId)}
+        apiUrl={apiUrl}
+        onScanningChange={setIsScanningThisCourse}
+      />
 
       {isDesktop ? (
         <PanelGroup orientation="horizontal" groupRef={panelGroupRef} defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
@@ -508,7 +541,8 @@ export default function CoursePage() {
           <Panel id="sidebar" defaultSize="30%" minSize="340px" maxSize="45%">
             <CourseSidebar
               sidebarRef={sidebarRef}
-              courseTitle={selectedLesson?.course_title}
+              courseTitle={courseTitle}
+              maxHeight={sidebarMaxHeight}
               courseId={courseId}
               isSidebarHeaderOpen={isSidebarHeaderOpen}
               onToggleSidebarHeader={() => setIsSidebarHeaderOpen((v) => !v)}
@@ -517,6 +551,7 @@ export default function CoursePage() {
               lessonSearch={lessonSearch}
               onLessonSearchChange={setLessonSearch}
               filteredModules={filteredModules}
+              emptyDirs={lessonSearch ? [] : emptyDirs}
               onToggleLesson={handleToggleLesson}
               onBatchToggle={handleBatchToggle}
               moduleLinks={moduleLinks}
@@ -554,7 +589,7 @@ export default function CoursePage() {
           </div>
           <CourseSidebar
             sidebarRef={sidebarRef}
-            courseTitle={selectedLesson?.course_title}
+            courseTitle={courseTitle}
             courseId={courseId}
             isSidebarHeaderOpen={isSidebarHeaderOpen}
             onToggleSidebarHeader={() => setIsSidebarHeaderOpen((v) => !v)}
@@ -563,6 +598,7 @@ export default function CoursePage() {
             lessonSearch={lessonSearch}
             onLessonSearchChange={setLessonSearch}
             filteredModules={filteredModules}
+            emptyDirs={lessonSearch ? [] : emptyDirs}
             onToggleLesson={handleToggleLesson}
             onBatchToggle={handleBatchToggle}
             moduleLinks={moduleLinks}
