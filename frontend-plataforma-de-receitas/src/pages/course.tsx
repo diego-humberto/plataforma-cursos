@@ -10,9 +10,10 @@ import api from "@/lib/api";
 import { sortLessons } from "@/utils/sort-lessons";
 import { setLastViewedLesson } from "@/utils/utils";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
-import { ChevronRight, Home } from "lucide-react";
+import { useParams } from "react-router-dom";
 import CourseScanStatus from "@/components/lesson/course-scan-status";
+import LessonBreadcrumb from "@/components/lesson/lesson-breadcrumb";
+import { revealInSidebar } from "@/utils/sidebar-events";
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle, useDefaultLayout, useGroupRef } from "react-resizable-panels";
 import LessonSkeleton from "@/components/lesson/lesson-skeleton";
 import { toast } from "sonner";
@@ -420,20 +421,19 @@ export default function CoursePage() {
     return lessons.filter((l) => l.module === selectedLesson.module);
   }, [lessons, selectedLesson]);
 
-  // Breadcrumb: mostrar caminho completo de pastas da aula selecionada
-  const breadcrumbParts = useMemo(() => {
-    if (!selectedLesson?.module) return [];
-    return selectedLesson.module.split("/").filter(Boolean);
-  }, [selectedLesson]);
-
-  // Scroll suave até o conteúdo (vídeo/PDF) ao clicar no breadcrumb
-  const scrollToContent = useCallback(() => {
+  // Breadcrumb: cada parte do caminho leva até aquele ponto na sidebar
+  // (aba Aulas, sem busca filtrando a árvore)
+  const handleBreadcrumbReveal = useCallback((path: string | null) => {
     setActiveTab("aulas");
+    try { localStorage.setItem(ACTIVE_TAB_KEY, "aulas"); } catch {}
     setLessonSearch("");
-    requestAnimationFrame(() => {
-      contentRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  }, []);
+    if (!isDesktop) {
+      // Mobile: a sidebar fica abaixo do player — trazê-la para a tela
+      sidebarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    // Dois quadros: a árvore re-renderiza sem o filtro da busca antes
+    requestAnimationFrame(() => requestAnimationFrame(() => revealInSidebar(path)));
+  }, [isDesktop]);
 
   // Nome do curso no cabeçalho da sidebar mesmo sem aula selecionada
   const courseTitle = selectedLesson?.course_title ?? lessons[0]?.course_title;
@@ -442,6 +442,9 @@ export default function CoursePage() {
   // abaixo do topo e o fim ficava fora da tela — rolagem dupla (página +
   // lista) e o botão "Aula atual" (fixo no rodapé da lista) ficava invisível.
   const [sidebarMaxHeight, setSidebarMaxHeight] = useState<number | undefined>();
+  // Breadcrumb + banner de scan: mudam de altura (caminho quebra em 2 linhas,
+  // scan começa/termina) e deslocam o topo da sidebar
+  const topBarRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!isDesktop) {
       setSidebarMaxHeight(undefined);
@@ -455,9 +458,13 @@ export default function CoursePage() {
     };
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-    // Banner de scan e breadcrumb (muda com a aula) deslocam o topo da sidebar
-  }, [isDesktop, isLoading, isScanningThisCourse, selectedLesson?.id]);
+    const ro = new ResizeObserver(measure);
+    if (topBarRef.current) ro.observe(topBarRef.current);
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro.disconnect();
+    };
+  }, [isDesktop, isLoading]);
 
   if (!courseId) {
     return "Sem id de curso";
@@ -469,42 +476,19 @@ export default function CoursePage() {
 
   return (
     <div className="space-y-2">
-      {/* Breadcrumbs */}
-      <nav className="flex items-center gap-1 text-sm text-muted-foreground px-1 flex-wrap">
-        <Link to="/" className="flex items-center gap-1 hover:text-foreground transition-colors shrink-0">
-          <Home className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Meus Cursos</span>
-        </Link>
-        {selectedLesson?.course_title && (
-          <>
-            <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground/50" />
-            <Link to="/" className="hover:text-foreground transition-colors truncate max-w-[180px]" title={selectedLesson.course_title}>
-              {selectedLesson.course_title}
-            </Link>
-          </>
-        )}
-        {breadcrumbParts.map((part, i) => {
-          const isLast = i === breadcrumbParts.length - 1;
-          return (
-            <span key={i} className="flex items-center gap-1">
-              <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground/50" />
-              <button
-                onClick={scrollToContent}
-                className={`hover:text-foreground transition-colors truncate max-w-[200px] ${isLast ? "text-foreground font-medium" : ""}`}
-                title={part}
-              >
-                {part}
-              </button>
-            </span>
-          );
-        })}
-      </nav>
+      <div ref={topBarRef} className="space-y-2">
+        <LessonBreadcrumb
+          courseTitle={courseTitle}
+          lesson={selectedLesson}
+          onReveal={handleBreadcrumbReveal}
+        />
 
-      <CourseScanStatus
-        courseId={Number(courseId)}
-        apiUrl={apiUrl}
-        onScanningChange={setIsScanningThisCourse}
-      />
+        <CourseScanStatus
+          courseId={Number(courseId)}
+          apiUrl={apiUrl}
+          onScanningChange={setIsScanningThisCourse}
+        />
+      </div>
 
       {isDesktop ? (
         <PanelGroup orientation="horizontal" groupRef={panelGroupRef} defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
