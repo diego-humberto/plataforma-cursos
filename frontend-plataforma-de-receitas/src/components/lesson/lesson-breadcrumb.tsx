@@ -147,7 +147,7 @@ export default function LessonBreadcrumb({ courseTitle, lesson, onReveal }: Prop
               type="button"
               onClick={() => onReveal("")}
               className={cn(crumbClass, "hidden min-w-[2.25rem] max-w-[15rem] shrink-[6] sm:inline-flex")}
-              title={`${courseTitle}\nIr para o início da lista de aulas`}
+              title={`${courseTitle}\nVisão geral do curso`}
             >
               <GraduationCap className="h-3.5 w-3.5 shrink-0 text-purple-500" />
               <span className="min-w-0 truncate">{courseTitle}</span>

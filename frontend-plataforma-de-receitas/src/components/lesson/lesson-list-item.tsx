@@ -109,11 +109,12 @@ const LessonListItem = memo(function LessonListItem({
         }
       }}
       className={cn(
-        "flex items-start gap-3 w-full min-h-[3.5rem] my-1 px-3 py-3 border rounded-md transition-all cursor-pointer hover:border-purple-500",
+        // Linha leve (sem caixa por aula): destaque só na aula atual
+        "flex items-start gap-3 w-full my-0.5 px-3 py-2.5 border-l-2 rounded-md transition-colors cursor-pointer",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60",
         isSelected
-          ? "border-purple-500 bg-purple-50 dark:bg-purple-900/20"
-          : "border-border bg-card"
+          ? "border-purple-500 bg-purple-50 dark:bg-purple-500/10"
+          : "border-transparent hover:bg-accent/60"
       )}
     >
       <div className="flex-1 flex items-start gap-2 min-w-0">

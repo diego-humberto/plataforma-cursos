@@ -2,10 +2,10 @@ import { Time } from '@vidstack/react';
 
 export function TimeGroup() {
   return (
-    <div className="ml-1 flex items-center text-xs tabular-nums font-medium text-white/90">
-      <Time className="time" type="current" />
-      <div className="mx-0.5 text-white/50">/</div>
-      <Time className="time" type="duration" />
+    <div className="ml-1.5 flex shrink-0 items-center gap-1 text-[13px] font-medium tabular-nums">
+      <Time className="time text-white" type="current" />
+      <span className="text-white/40">/</span>
+      <Time className="time text-white/60" type="duration" />
     </div>
   );
 }

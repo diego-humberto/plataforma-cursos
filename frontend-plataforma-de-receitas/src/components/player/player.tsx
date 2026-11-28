@@ -36,6 +36,8 @@ interface PlayerProps {
   onPlayerReady?: (player: MediaPlayerInstance) => void;
   subtitles?: SubtitleTrack[];
   onPipChange?: (isPip: boolean) => void;
+  /** Lido pelo Vidstack quando o vídeo fica pronto (can-play) */
+  autoPlay?: boolean;
 }
 
 export function Player({
@@ -51,6 +53,7 @@ export function Player({
   onPlayerReady,
   subtitles = [],
   onPipChange,
+  autoPlay = true,
 }: PlayerProps) {
   const lastElapsedTimeSavedRef = useRef(timeElapsed);
   const [isEndingTriggered, setIsEndingTriggered] = useState(false);
@@ -190,7 +193,8 @@ export function Player({
   return (
     <>
       <MediaPlayer
-        className="w-full aspect-video text-white font-sans overflow-hidden ring-media-focus data-[focus]:ring-4 rounded-md bg-slate-900"
+        // Cursor some junto com os controles enquanto o vídeo toca
+        className="w-full aspect-video text-white font-sans overflow-hidden rounded-md bg-slate-900 data-[focus]:ring-2 data-[focus]:ring-purple-500/50 [&[data-playing]:not([data-controls])]:cursor-none"
         title={title}
         src={src}
         crossorigin
@@ -201,7 +205,7 @@ export function Player({
         ref={player}
         onPlay={handlePlay}
         currentTime={timeElapsed}
-        autoPlay
+        autoPlay={autoPlay}
       >
         <MediaProvider>
           {subtitles.map((sub, i) => (
@@ -223,6 +227,41 @@ export function Player({
 
         <VideoLayout thumbnails="" title={title} />
       </MediaPlayer>
+      <SpaceKeyFallback playerRef={player} />
     </>
   );
+}
+
+// Elementos que já têm comportamento próprio para o espaço (digitar, clicar,
+// marcar...) — nesses o espaço continua sendo deles.
+const SPACE_OWNERS =
+  'input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"]), ' +
+  '[role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], ' +
+  '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="combobox"], ' +
+  '[role="textbox"], [role="slider"], [role="spinbutton"], [role="treeitem"]';
+
+// O Vidstack só escuta o teclado com o foco DENTRO do player. Com o foco fora
+// (ex.: depois de clicar numa área vazia da página) o espaço caía no navegador,
+// que rolava a página para baixo. Aqui o espaço pausa/retoma sem rolar.
+function SpaceKeyFallback({ playerRef }: { playerRef: React.RefObject<MediaPlayerInstance> }) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== " " || e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const instance = playerRef.current;
+      if (!instance) return;
+      const target = e.target instanceof Element ? e.target : null;
+      // Foco dentro do player: o próprio Vidstack trata
+      if (target && instance.el?.contains(target)) return;
+      if (target?.closest(SPACE_OWNERS)) return;
+      e.preventDefault();
+      if (e.repeat) return; // segurar o espaço não fica alternando
+      if (instance.paused) instance.play(e).catch(() => {});
+      else instance.pause(e).catch(() => {});
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [playerRef]);
+
+  return null;
 }

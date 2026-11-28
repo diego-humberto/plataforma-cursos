@@ -435,8 +435,22 @@ export default function CoursePage() {
     requestAnimationFrame(() => requestAnimationFrame(() => revealInSidebar(path)));
   }, [isDesktop]);
 
+  // Nome do curso no breadcrumb: volta para a visão geral do curso; as pastas
+  // continuam abrindo o caminho na sidebar
+  const handleBreadcrumbNavigate = useCallback((path: string | null) => {
+    if (path === "") {
+      clearSelection();
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    handleBreadcrumbReveal(path);
+  }, [handleBreadcrumbReveal, clearSelection]);
+
   // Nome do curso no cabeçalho da sidebar mesmo sem aula selecionada
   const courseTitle = selectedLesson?.course_title ?? lessons[0]?.course_title;
+
+  const isDocumentSelected = !!selectedLesson &&
+    /\.(pdf|html|txt)$/i.test(selectedLesson.pdf_url || selectedLesson.video_url || "");
 
   // Desktop: a sidebar cabe na janela. Com max-h-screen ela começava ~140px
   // abaixo do topo e o fim ficava fora da tela — rolagem dupla (página +
@@ -480,7 +494,7 @@ export default function CoursePage() {
         <LessonBreadcrumb
           courseTitle={courseTitle}
           lesson={selectedLesson}
-          onReveal={handleBreadcrumbReveal}
+          onReveal={handleBreadcrumbNavigate}
         />
 
         <CourseScanStatus
@@ -493,7 +507,22 @@ export default function CoursePage() {
       {isDesktop ? (
         <PanelGroup orientation="horizontal" groupRef={panelGroupRef} defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
           <Panel id="player" defaultSize="70%" minSize="55%">
-            <div ref={contentRef} className="w-full max-h-max bg-card rounded-md h-full">
+            {/* Coluna com a mesma altura da sidebar (a página não rola):
+                - visão geral (sem aula): rola dentro da coluna e a sidebar fica
+                  sempre à vista ao clicar num módulo lá embaixo
+                - documento (PDF/HTML/TXT): o visualizador ocupa o que sobra
+                - vídeo: altura natural (16:9 + barras) */}
+            <div
+              ref={contentRef}
+              className={`w-full bg-card rounded-md ${
+                !selectedLesson
+                  ? "overflow-y-auto overscroll-contain"
+                  : isDocumentSelected
+                    ? "overflow-hidden"
+                    : "max-h-max h-full"
+              }`}
+              style={(!selectedLesson || isDocumentSelected) && sidebarMaxHeight ? { height: sidebarMaxHeight } : undefined}
+            >
               <LessonViewer
                 lesson={selectedLesson}
                 nextLesson={nextLesson}
@@ -501,6 +530,10 @@ export default function CoursePage() {
                 onPlayerReady={(p) => { playerInstanceRef.current = p; }}
                 siblingLessons={siblingLessons}
                 allLessons={lessons}
+                orderedLessons={lessonsInModuleOrder}
+                courseId={courseId}
+                onToggleCompleted={handleToggleLesson}
+                onRevealModule={handleBreadcrumbReveal}
                 onSelectLesson={selectLesson}
                 onOpenNotesPip={openNotesPip}
                 isNotesPipOpen={isNotesPipOpen}
@@ -560,6 +593,10 @@ export default function CoursePage() {
               onPlayerReady={(p) => { playerInstanceRef.current = p; }}
               siblingLessons={siblingLessons}
               allLessons={lessons}
+              orderedLessons={lessonsInModuleOrder}
+              courseId={courseId}
+              onToggleCompleted={handleToggleLesson}
+              onRevealModule={handleBreadcrumbReveal}
               onSelectLesson={selectLesson}
               onLessonCompleted={() => {
                 // O player já marcou na API; só sincronizar o estado local

@@ -588,11 +588,19 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
         return;
       }
       if (selectedLesson) openPathToLesson(selectedLesson.id);
+      // Pasta que não é a da aula atual (ex.: módulo clicado na visão geral
+      // do curso): abrir a seção dela, senão a lista só rolava até o
+      // cabeçalho fechado e parecia que nada tinha acontecido
+      const sectionTitle = path.split("/")[0];
+      if (sortedSections.some(([title]) => title === sectionTitle)) {
+        const value = sectionValueOf(sectionTitle);
+        setOpenSections((prev) => (prev.includes(value) ? prev : [...prev, value]));
+      }
       scrollToTarget(() => findFolderHeader(rootRef.current, path), "top");
     };
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
-  }, [jumpToActive, selectedLesson, openPathToLesson, scrollToTarget]);
+  }, [jumpToActive, selectedLesson, openPathToLesson, scrollToTarget, sortedSections]);
 
   useEffect(() => {
     const container = rootRef.current?.closest<HTMLElement>("[data-course-sidebar]");

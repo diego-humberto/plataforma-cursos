@@ -3,10 +3,14 @@ import { Player } from "../player/player";
 import useApiUrl from "@/hooks/useApiUrl";
 import { updateWatchedTime } from "@/services/updateWatchedTime";
 import { Button } from "../ui/button";
-import { Check, ChevronDown, ExternalLink, FileText, FolderOpen, MonitorPlay, Pencil, Play, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Clock, ExternalLink, FileText, FolderOpen, MonitorPlay, Pencil, Play, RotateCcw, X } from "lucide-react";
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import api from "@/lib/api";
 import FloatingPdfViewer from "./floating-pdf-viewer";
+import CourseOverview from "./course-overview";
+import { formatDuration } from "@/utils/format-duration";
+import { hasResumeIntent, markResumeIntent } from "@/utils/resume-intent";
+import type { MediaPlayerInstance } from "@vidstack/react";
 
 const isDocumentFile = (url: string): boolean => {
   return (
@@ -62,6 +66,13 @@ function buildSubtitleTracks(
 }
 
 const NEXT_LESSON_COUNTDOWN = 10;
+// Pergunta "Continuar de mm:ss / Começar do início" só com progresso real
+// e longe do fim (perto do fim a aula já conta como vista)
+const RESUME_MIN_SECONDS = 10;
+const RESUME_END_MARGIN = 15;
+const NO_LESSONS: Lesson[] = [];
+const INFO_BADGE =
+  "inline-flex items-center gap-1 h-[26px] px-2 rounded-md border text-[11px] font-medium text-muted-foreground tabular-nums";
 const AUTOPLAY_KEY = "autoPlayNextLesson";
 
 type Props = {
@@ -75,6 +86,13 @@ type Props = {
   onOpenNotesPip?: () => void;
   isNotesPipOpen?: boolean;
   onLessonCompleted?: () => void;
+  /** Visão geral do curso quando nenhuma aula está aberta */
+  courseId?: string;
+  /** Aulas na ordem da sidebar (botões Anterior / Próxima) */
+  orderedLessons?: Lesson[];
+  onToggleCompleted?: (lessonId: number, isCompleted: boolean) => void;
+  /** Abre uma pasta na sidebar (visão geral → módulo) */
+  onRevealModule?: (path: string) => void;
 };
 
 export default function LessonViewer({
@@ -88,6 +106,10 @@ export default function LessonViewer({
   onOpenNotesPip,
   isNotesPipOpen = false,
   onLessonCompleted,
+  courseId,
+  orderedLessons = NO_LESSONS,
+  onToggleCompleted,
+  onRevealModule,
 }: Props) {
   const [elapsedTime, setElapsedTime] = useState<number>(
     lesson?.time_elapsed || 0
@@ -101,6 +123,17 @@ export default function LessonViewer({
   );
   const [materiaisOpen, setMateriaisOpen] = useState(false);
   const [floatingPdf, setFloatingPdf] = useState<{ src: string; title: string } | null>(null);
+  // "Continuar de mm:ss / Começar do início". O autoplay espera essa decisão:
+  // o Vidstack só tenta o autoplay no can-play, então quando não há pergunta
+  // e o can-play já passou, o play() é chamado à mão
+  // Os dois estados são "da aula X": ao trocar de aula já valem como "sem
+  // pergunta / sem autoplay" na MESMA renderização que troca o vídeo (um
+  // reset via efeito chegava um quadro tarde e o vídeo em cache já tocava)
+  const [resume, setResume] = useState<{ lessonId: number; at: number } | null>(null);
+  const [autoPlayLessonId, setAutoPlayLessonId] = useState<number | null>(null);
+  const resumeAt = lesson && resume?.lessonId === lesson.id ? resume.at : null;
+  const playerInstanceRef = useRef<MediaPlayerInstance | null>(null);
+  const resumeButtonRef = useRef<HTMLButtonElement>(null);
   const { apiUrl } = useApiUrl();
   const isDocument = lesson
     ? isDocumentFile(lesson.pdf_url || lesson.video_url)
@@ -148,6 +181,7 @@ export default function LessonViewer({
   // Navegar para overlayLesson via selectLesson (ordem dos módulos)
   const navigateToOverlay = useCallback(() => {
     if (overlayLesson && onSelectLesson) {
+      markResumeIntent(overlayLesson.id);
       onSelectLesson(overlayLesson);
     }
   }, [overlayLesson, onSelectLesson]);
@@ -202,20 +236,108 @@ export default function LessonViewer({
 
   useEffect(() => {
     if (!lesson) return;
+    let cancelled = false;
+    const isVideo = !isDocumentFile(lesson.pdf_url || lesson.video_url);
 
-    const fetchElapsedTime = async () => {
-      try {
-        const res = await api.get(`${apiUrl}/api/lessons/${lesson.id}`);
-        setElapsedTime(Number(res.data.elapsedTime));
-      } catch (error) {
-        console.error("Erro ao buscar o tempo decorrido da aula:", error);
+    const decide = (elapsed: number) => {
+      const duration = Number(lesson.duration) || 0;
+      const p = playerInstanceRef.current;
+      const shouldAsk =
+        isVideo &&
+        elapsed > RESUME_MIN_SECONDS &&
+        (!duration || duration - elapsed > RESUME_END_MARGIN) &&
+        !hasResumeIntent(lesson.id);
+      if (shouldAsk) {
+        setResume({ lessonId: lesson.id, at: elapsed });
+        setAutoPlayLessonId(null);
+        if (p && !p.paused) p.pause().catch(() => {});
+        return;
       }
+      setResume(null);
+      setAutoPlayLessonId(lesson.id);
+      if (isVideo && p && p.state.canPlay && p.paused) p.play().catch(() => {});
     };
 
-    fetchElapsedTime();
+    api
+      .get(`${apiUrl}/api/lessons/${lesson.id}`)
+      .then((res) => {
+        if (cancelled) return;
+        const elapsed = Number(res.data.elapsedTime) || 0;
+        setElapsedTime(elapsed);
+        decide(elapsed);
+      })
+      .catch((error) => {
+        console.error("Erro ao buscar o tempo decorrido da aula:", error);
+        if (!cancelled) decide(0);
+      });
 
     currentLessonIdRef.current = lesson.id;
+    return () => {
+      cancelled = true;
+    };
   }, [lesson, apiUrl]);
+
+  const handlePlayerReady = useCallback(
+    (p: MediaPlayerInstance) => {
+      playerInstanceRef.current = p;
+      onPlayerReady?.(p);
+    },
+    [onPlayerReady]
+  );
+
+  const resumeFrom = useCallback((time: number) => {
+    setResume(null);
+    setAutoPlayLessonId(currentLessonIdRef.current);
+    if (time === 0) setElapsedTime(0);
+    const p = playerInstanceRef.current;
+    // Sem can-play ainda: o autoplay (agora liberado) começa em currentTime
+    if (p && p.state.canPlay) {
+      p.currentTime = time;
+      p.play().catch(() => {});
+    }
+  }, []);
+
+  // Play por outro caminho (tecla espaço) enquanto a pergunta está na tela
+  const handlePlayerPlay = useCallback(() => {
+    setResume(null);
+    setAutoPlayLessonId(currentLessonIdRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (resumeAt !== null) resumeButtonRef.current?.focus({ preventScroll: true });
+  }, [resumeAt]);
+
+  // Concluída? (a aula selecionada é uma cópia; a lista tem o estado atual)
+  const lessonId = lesson?.id;
+  const isCompleted = useMemo(
+    () => Boolean((allLessons.find((l) => l.id === lessonId) ?? lesson)?.isCompleted),
+    [allLessons, lessonId, lesson]
+  );
+
+  // Anterior / Próxima na ordem da sidebar. Vídeo pula os PDFs (eles já
+  // aparecem em "Materiais"); documento navega entre todos os itens
+  const { prevNav, nextNav } = useMemo(() => {
+    if (!lesson) return { prevNav: null, nextNav: null };
+    const list = orderedLessons.length ? orderedLessons : allLessons;
+    const idx = list.findIndex((l) => l.id === lesson.id);
+    if (idx < 0) return { prevNav: null, nextNav: null };
+    const fromVideo = !isDocumentFile(lesson.pdf_url || lesson.video_url);
+    const eligible = (l: Lesson) => !fromVideo || !isDocumentFile(l.pdf_url || l.video_url);
+    let prev: Lesson | null = null;
+    let next: Lesson | null = null;
+    for (let i = idx - 1; i >= 0; i--) if (eligible(list[i])) { prev = list[i]; break; }
+    for (let i = idx + 1; i < list.length; i++) if (eligible(list[i])) { next = list[i]; break; }
+    return { prevNav: prev, nextNav: next };
+  }, [lesson, orderedLessons, allLessons]);
+
+  // "Aula 3 de 18" dentro da pasta (vídeos entre vídeos)
+  const position = useMemo(() => {
+    if (!lesson) return null;
+    const fromVideo = !isDocumentFile(lesson.pdf_url || lesson.video_url);
+    const peers = siblingLessons.filter((s) => !fromVideo || !isDocumentFile(s.pdf_url || s.video_url));
+    const i = peers.findIndex((s) => s.id === lesson.id);
+    return i >= 0 && peers.length > 1 ? { index: i + 1, total: peers.length } : null;
+  }, [lesson, siblingLessons]);
 
   const handleTimeUpdate = (currentTime: number) => {
     if (!lesson) return;
@@ -224,6 +346,17 @@ export default function LessonViewer({
   };
 
   if (!lesson) {
+    if (courseId && allLessons.length > 0 && onSelectLesson) {
+      return (
+        <CourseOverview
+          courseId={courseId}
+          courseTitle={allLessons[0]?.course_title}
+          lessons={orderedLessons.length ? orderedLessons : allLessons}
+          onSelectLesson={onSelectLesson}
+          onRevealModule={onRevealModule}
+        />
+      );
+    }
     return (
       <div className="flex-1 aspect-video bg-neutral-100 dark:bg-secondary rounded-md flex flex-col items-center justify-center gap-3 text-muted-foreground">
         <MonitorPlay className="h-16 w-16 opacity-20" />
@@ -232,10 +365,14 @@ export default function LessonViewer({
     );
   }
 
+  const lessonSeconds = Number(lesson.duration) || 0;
+
   return (
-    <div className="flex-1">
+    // Documento (desktop): a coluna tem a altura da sidebar e o PDF ocupa só o
+    // que sobra — título, Anterior/Próxima e materiais ficam sempre à vista
+    <div className={isDocument ? "flex h-full min-h-0 flex-col" : "flex-1"}>
       {isDocument ? (
-        <div className="w-full bg-neutral-100 dark:bg-neutral-900 overflow-hidden rounded-md" style={{ height: "calc(100vh - 180px)" }}>
+        <div className="w-full shrink-0 h-[calc(100vh-180px)] lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink bg-neutral-100 dark:bg-neutral-900 overflow-hidden rounded-md">
           <iframe
             className="w-full h-full border-0"
             src={`${apiUrl}${getResourcePath(lesson)}#zoom=100&view=FitH`}
@@ -251,7 +388,9 @@ export default function LessonViewer({
             onComplete={handleVideoEnded}
             timeElapsed={elapsedTime}
             playerTimeRef={playerTimeRef}
-            onPlayerReady={onPlayerReady}
+            onPlayerReady={handlePlayerReady}
+            onPlay={handlePlayerPlay}
+            autoPlay={autoPlayLessonId === lesson.id}
             onPipChange={setIsPip}
             onLessonCompleted={onLessonCompleted}
             subtitles={
@@ -260,6 +399,32 @@ export default function LessonViewer({
                 : undefined
             }
           />
+
+          {/* Continuar de onde parou ou começar do início */}
+          {resumeAt !== null && !isPip && (
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2.5 rounded-md bg-black/65 px-6 text-center backdrop-blur-[2px] animate-in fade-in duration-200">
+              <p className="max-w-2xl text-lg sm:text-2xl font-bold leading-tight text-white line-clamp-2">
+                {lesson.title}
+              </p>
+              <button
+                ref={resumeButtonRef}
+                onClick={() => resumeFrom(resumeAt)}
+                className="mt-2 flex h-16 w-16 items-center justify-center rounded-full bg-purple-600 text-white shadow-lg shadow-purple-950/40 transition hover:scale-105 hover:bg-purple-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-purple-400/60"
+                aria-label={`Continuar de ${formatDuration(resumeAt)}`}
+                title={`Continuar de ${formatDuration(resumeAt)}`}
+              >
+                <Play className="h-7 w-7 translate-x-0.5 fill-current" />
+              </button>
+              <p className="text-sm font-semibold text-white">Continuar de {formatDuration(resumeAt)}</p>
+              <button
+                onClick={() => resumeFrom(0)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/30 px-3.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/10"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Começar do início
+              </button>
+            </div>
+          )}
 
           {/* Placeholder quando PiP está ativo */}
           {isPip && (
@@ -351,7 +516,7 @@ export default function LessonViewer({
 
       {/* Barra de navegação entre aulas da mesma pasta */}
       {siblingLessons.length > 1 && onSelectLesson && (
-        <div className="px-2 pt-2">
+        <div className="shrink-0 px-2 pt-2">
           <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-thin">
             {siblingLessons.map((sibling) => {
               const isActive = sibling.id === lesson.id;
@@ -399,11 +564,56 @@ export default function LessonViewer({
       )}
 
       {/* Info da aula + ações */}
-      <div className="px-4 pt-3 pb-2 space-y-2">
-        {/* Título + botões na mesma linha */}
-        <div className="flex items-start justify-between gap-3">
-          <h3 className="text-left font-bold text-sm leading-snug flex-1 min-w-0 truncate">{lesson.title}</h3>
-          <div className="flex items-center gap-1.5 shrink-0">
+      <div className="shrink-0 px-4 pt-3 pb-2 space-y-2.5">
+        {/* Título + selos + concluir */}
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+          <h3 className="text-left font-bold text-[15px] leading-snug flex-1 min-w-[12rem] line-clamp-2" title={lesson.title}>
+            {lesson.title}
+          </h3>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {position && (
+              <span className={INFO_BADGE}>
+                Aula {position.index} de {position.total}
+              </span>
+            )}
+            {lessonSeconds > 0 && (
+              <span className={INFO_BADGE}>
+                <Clock className="h-3 w-3" />
+                {formatDuration(lessonSeconds)}
+              </span>
+            )}
+            {onToggleCompleted && (
+              <button
+                onClick={() => onToggleCompleted(lesson.id, !isCompleted)}
+                aria-pressed={isCompleted}
+                title={isCompleted ? "Aula concluída — clique para desmarcar" : "Marcar esta aula como concluída"}
+                className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md border text-[12px] font-semibold transition-colors ${
+                  isCompleted
+                    ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/15"
+                    : "border-purple-500/40 text-purple-700 dark:text-purple-300 hover:bg-purple-500/10"
+                }`}
+              >
+                <Check className="h-3.5 w-3.5" />
+                {isCompleted ? "Concluída" : "Concluir aula"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Anterior | materiais + anotar | Próxima */}
+        <div className="flex items-center justify-between gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!prevNav || !onSelectLesson}
+            onClick={() => prevNav && onSelectLesson?.(prevNav)}
+            title={prevNav ? `Anterior: ${prevNav.title}` : "Esta é a primeira aula"}
+            className="h-[30px] gap-1 px-2.5 text-[12px]"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            Anterior
+          </Button>
+          <div className="flex items-center gap-1.5 min-w-0">
             {/* Materiais toggle */}
             {siblingDocuments.length > 0 && (
               <button
@@ -439,6 +649,16 @@ export default function LessonViewer({
               </Button>
             )}
           </div>
+          <Button
+            size="sm"
+            disabled={!nextNav || !onSelectLesson}
+            onClick={() => nextNav && onSelectLesson?.(nextNav)}
+            title={nextNav ? `Próxima: ${nextNav.title}` : "Esta é a última aula"}
+            className="h-[30px] gap-1 px-3 text-[12px]"
+          >
+            Próxima
+            <ChevronRight className="h-3.5 w-3.5" />
+          </Button>
         </div>
 
         {/* Materiais collapsible */}

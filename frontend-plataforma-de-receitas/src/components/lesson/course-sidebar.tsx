@@ -1,20 +1,22 @@
-import CoursePercentage from "@/components/course-percentage";
-import LastWatchedCard from "@/components/lesson/last-watched-card";
+import CourseMaterials, { MaterialsCount } from "@/components/lesson/course-materials";
 import ModuleList from "@/components/lesson/module-list";
 import NoteList from "@/components/lesson/note-list";
+import SidebarCourseHeader from "@/components/lesson/sidebar-course-header";
 import { NestedModules } from "@/models/models";
 import { type ModuleLinks } from "@/services/moduleLinks";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import { ListVideo, NotebookPen, Paperclip, Search, X } from "lucide-react";
 import React from "react";
 
 interface CourseSidebarProps {
   sidebarRef: React.RefObject<HTMLDivElement>;
   courseTitle?: string;
   courseId: string;
-  isSidebarHeaderOpen: boolean;
-  onToggleSidebarHeader: () => void;
+  /** @deprecated o cabeçalho agora é fixo (sem recolher) */
+  isSidebarHeaderOpen?: boolean;
+  /** @deprecated o cabeçalho agora é fixo (sem recolher) */
+  onToggleSidebarHeader?: () => void;
   activeTab: string;
   onTabChange: (value: string) => void;
   lessonSearch: string;
@@ -36,12 +38,21 @@ interface CourseSidebarProps {
   maxHeight?: number;
 }
 
+const TAB_TRIGGER =
+  "gap-1.5 px-2 text-[13px] rounded-md data-[state=active]:text-purple-700 dark:data-[state=active]:text-purple-300";
+
+const TAB_PANEL =
+  "mt-0 flex-1 min-h-0 overflow-y-auto overscroll-contain data-[state=inactive]:hidden";
+
+/**
+ * Cartão da sidebar: cabeçalho e abas ficam fixos e só o conteúdo da aba
+ * rola (antes a sidebar inteira rolava — cabeçalho, abas, busca e lista —
+ * numa segunda barra de rolagem ao lado da da página).
+ */
 export function CourseSidebar({
   sidebarRef,
   courseTitle,
   courseId,
-  isSidebarHeaderOpen,
-  onToggleSidebarHeader,
   activeTab,
   onTabChange,
   lessonSearch,
@@ -61,55 +72,42 @@ export function CourseSidebar({
   className = "",
   maxHeight,
 }: CourseSidebarProps) {
+  const isFiltered = lessonSearch.trim() !== "";
+
   return (
     <div
       ref={sidebarRef}
-      // Container de scroll da lista — usado pelo ModuleList para centralizar
-      // a aula ativa e detectar rolagem manual do usuário
-      data-course-sidebar
-      className={`max-h-screen bg-card rounded-md border overflow-y-scroll overscroll-contain h-full ${className}`}
-      style={maxHeight ? { maxHeight } : undefined}
+      // Desktop: altura fixa (cabe na janela) — o cartão não encolhe/cresce
+      // ao trocar de aba. Mobile: até a altura da tela.
+      className={`flex flex-col max-h-screen bg-card rounded-md border overflow-hidden ${className}`}
+      style={maxHeight ? { height: maxHeight, maxHeight } : undefined}
     >
-      {/* Header colapsável */}
-      <button
-        onClick={onToggleSidebarHeader}
-        className="w-full flex items-center justify-between px-4 py-3 hover:bg-accent/50 transition-colors"
-      >
-        <div className="text-left min-w-0 flex-1">
-          <h3 className="font-semibold text-sm truncate" title={courseTitle}>{courseTitle}</h3>
-        </div>
-        {isSidebarHeaderOpen ? (
-          <ChevronUp className="h-4 w-4 text-muted-foreground shrink-0 ml-2" />
-        ) : (
-          <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0 ml-2" />
-        )}
-      </button>
-      {isSidebarHeaderOpen && (
-        <div className="px-4 pb-3">
-          <CoursePercentage courseId={Number(courseId)} fromGlobal />
-        </div>
-      )}
+      <SidebarCourseHeader title={courseTitle} modules={filteredModules} isFiltered={isFiltered} />
 
-      {/* Tabs */}
-      <Tabs value={activeTab} onValueChange={onTabChange} className="w-full">
-        <div className="sticky top-0 z-10 bg-card border-y">
-          <TabsList className="w-full grid grid-cols-2 mx-0 rounded-none h-10 bg-transparent">
-            <TabsTrigger
-              value="aulas"
-              className="rounded-none border-b-2 border-transparent data-[state=active]:border-purple-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none text-sm"
-            >
+      <Tabs value={activeTab} onValueChange={onTabChange} className="flex flex-col flex-1 min-h-0">
+        <div className="shrink-0 px-3 pt-3 pb-1">
+          <TabsList className="w-full grid grid-cols-3 h-9 rounded-lg p-1">
+            <TabsTrigger value="aulas" className={TAB_TRIGGER}>
+              <ListVideo className="h-3.5 w-3.5 shrink-0" />
               Aulas
             </TabsTrigger>
-            <TabsTrigger
-              value="anotacoes"
-              className="rounded-none border-b-2 border-transparent data-[state=active]:border-purple-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none text-sm"
-            >
+            <TabsTrigger value="anotacoes" className={TAB_TRIGGER}>
+              <NotebookPen className="h-3.5 w-3.5 shrink-0" />
               Anotações
+            </TabsTrigger>
+            <TabsTrigger value="materiais" className={TAB_TRIGGER}>
+              <Paperclip className="h-3.5 w-3.5 shrink-0" />
+              Materiais
+              <MaterialsCount modules={filteredModules} isFiltered={isFiltered} />
             </TabsTrigger>
           </TabsList>
         </div>
-        <TabsContent value="aulas" forceMount className="mt-0 data-[state=inactive]:hidden">
-          <div className="px-3 py-2">
+
+        {/* Cada aba rola sozinha (e guarda a própria posição). A ModuleList
+            acha o container da aba Aulas pelo data-course-sidebar
+            (centralizar a aula ativa, botão "Aula atual") */}
+        <TabsContent value="aulas" forceMount data-course-sidebar className={TAB_PANEL}>
+          <div className="sticky top-0 z-10 bg-card px-3 py-2">
             <div className="relative">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
               <Input
@@ -122,13 +120,13 @@ export function CourseSidebar({
                 <button
                   onClick={() => onLessonSearchChange("")}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label="Limpar busca"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
           </div>
-          {!lessonSearch && <LastWatchedCard courseId={courseId} />}
           <ModuleList
             modules={filteredModules}
             emptyDirs={emptyDirs}
@@ -140,7 +138,7 @@ export function CourseSidebar({
             apiUrl={apiUrl}
           />
         </TabsContent>
-        <TabsContent value="anotacoes" forceMount className="mt-0 data-[state=inactive]:hidden">
+        <TabsContent value="anotacoes" forceMount className={TAB_PANEL}>
           <NoteList
             lessonId={selectedLessonId}
             courseId={courseId}
@@ -148,6 +146,15 @@ export function CourseSidebar({
             onSeek={onSeek}
             onNavigateToLesson={onNavigateToLesson}
             refreshTrigger={refreshTrigger}
+          />
+        </TabsContent>
+        <TabsContent value="materiais" className={TAB_PANEL}>
+          <CourseMaterials
+            modules={filteredModules}
+            isFiltered={isFiltered}
+            selectedLessonId={selectedLessonId}
+            onOpenLesson={onNavigateToLesson}
+            apiUrl={apiUrl}
           />
         </TabsContent>
       </Tabs>
