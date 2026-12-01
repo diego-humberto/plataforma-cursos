@@ -34,8 +34,6 @@ interface CourseSidebarProps {
   onNavigateToLesson: (id: number) => void;
   refreshTrigger?: number;
   className?: string;
-  /** Altura máxima em px (desktop: cabe na janela, sem rolagem dupla) */
-  maxHeight?: number;
 }
 
 const TAB_TRIGGER =
@@ -70,17 +68,16 @@ export function CourseSidebar({
   onNavigateToLesson,
   refreshTrigger,
   className = "",
-  maxHeight,
 }: CourseSidebarProps) {
   const isFiltered = lessonSearch.trim() !== "";
 
   return (
     <div
       ref={sidebarRef}
-      // Desktop: altura fixa (cabe na janela) — o cartão não encolhe/cresce
-      // ao trocar de aba. Mobile: até a altura da tela.
-      className={`flex flex-col max-h-screen bg-card rounded-md border overflow-hidden ${className}`}
-      style={maxHeight ? { height: maxHeight, maxHeight } : undefined}
+      // Desktop: a altura vem da página (pages/course.tsx aplica direto no
+      // elemento, acompanhando a janela) — o cartão não encolhe/cresce ao
+      // trocar de aba. Mobile: até a altura da tela.
+      className={`flex flex-col max-h-screen lg:max-h-none bg-card rounded-md border overflow-hidden ${className}`}
     >
       <SidebarCourseHeader title={courseTitle} modules={filteredModules} isFiltered={isFiltered} />
 

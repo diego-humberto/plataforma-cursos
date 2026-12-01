@@ -21,6 +21,14 @@ import type { MediaPlayerInstance } from "@vidstack/react";
 
 const ACTIVE_TAB_KEY = "course-sidebar-tab";
 
+// Painéis (aula + sidebar) no desktop: distância do topo da janela quando a
+// página rola (= sticky top-2), respiro embaixo (= lg:pb-2 do <main>, em
+// routes/index.tsx) e altura mínima em janelas muito baixas (= min-height de
+// .course-panels, em index.css)
+const PANE_TOP_GAP = 8;
+const PANE_BOTTOM_GAP = 8;
+const PANE_MIN_HEIGHT = 400;
+
 /** Listas já ordenadas são equivalentes para a UI (árvore, badges, checkboxes)? */
 function sameLessons(a: Lesson[], b: Lesson[]): boolean {
   if (a.length !== b.length) return false;
@@ -452,33 +460,58 @@ export default function CoursePage() {
   const isDocumentSelected = !!selectedLesson &&
     /\.(pdf|html|txt)$/i.test(selectedLesson.pdf_url || selectedLesson.video_url || "");
 
-  // Desktop: a sidebar cabe na janela. Com max-h-screen ela começava ~140px
-  // abaixo do topo e o fim ficava fora da tela — rolagem dupla (página +
-  // lista) e o botão "Aula atual" (fixo no rodapé da lista) ficava invisível.
-  const [sidebarMaxHeight, setSidebarMaxHeight] = useState<number | undefined>();
+  // Visão geral e documento ocupam exatamente a altura do painel (rolagem /
+  // visualizador próprios); vídeo tem altura natural (16:9 + barras)
+  const fillsPane = !selectedLesson || isDocumentSelected;
+
+  // Desktop: os painéis vão do ponto onde estão até o fim da janela, em
+  // qualquer posição de rolagem da página. Antes a altura era calculada como
+  // se a página estivesse sempre no topo: ao rolar (cabeçalho fora da tela)
+  // os painéis continuavam curtos e sobrava uma faixa vazia embaixo.
+  // A altura é aplicada direto nos elementos (sem estado do React): muda a
+  // cada quadro de rolagem e não pode re-renderizar a árvore de aulas.
+  const stageRef = useRef<HTMLDivElement | null>(null);
   // Breadcrumb + banner de scan: mudam de altura (caminho quebra em 2 linhas,
-  // scan começa/termina) e deslocam o topo da sidebar
+  // scan começa/termina) e deslocam o topo dos painéis
   const topBarRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (!isDesktop) {
-      setSidebarMaxHeight(undefined);
-      return;
-    }
-    const measure = () => {
-      const el = sidebarRef.current;
-      if (!el) return;
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      setSidebarMaxHeight(Math.max(400, Math.floor(window.innerHeight - top - 16)));
+    if (!isDesktop) return;
+    let raf = 0;
+    let applied = "";
+    const apply = () => {
+      raf = 0;
+      const stage = stageRef.current;
+      if (!stage) return;
+      const viewport = window.innerHeight;
+      const full = Math.max(PANE_MIN_HEIGHT, viewport - PANE_TOP_GAP - PANE_BOTTOM_GAP);
+      // Rolou além do topo dos painéis: eles ficam presos (sticky) no topo
+      const top = Math.max(PANE_TOP_GAP, stage.getBoundingClientRect().top);
+      const height = `${Math.min(full, Math.max(PANE_MIN_HEIGHT, Math.floor(viewport - top - PANE_BOTTOM_GAP)))}px`;
+      if (height === applied) return;
+      applied = height;
+      const sidebar = sidebarRef.current;
+      if (sidebar) sidebar.style.height = height;
+      const content = contentRef.current;
+      if (content) {
+        content.style.height = fillsPane ? height : "";
+        content.style.minHeight = fillsPane ? "" : height;
+      }
     };
-    measure();
-    window.addEventListener("resize", measure);
-    const ro = new ResizeObserver(measure);
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    apply();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    const ro = new ResizeObserver(schedule);
     if (topBarRef.current) ro.observe(topBarRef.current);
     return () => {
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
       ro.disconnect();
+      if (raf) cancelAnimationFrame(raf);
     };
-  }, [isDesktop, isLoading]);
+  }, [isDesktop, isLoading, fillsPane]);
 
   if (!courseId) {
     return "Sem id de curso";
@@ -505,23 +538,30 @@ export default function CoursePage() {
       </div>
 
       {isDesktop ? (
-        <PanelGroup orientation="horizontal" groupRef={panelGroupRef} defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
+        <PanelGroup
+          orientation="horizontal"
+          className="course-panels"
+          elementRef={stageRef}
+          groupRef={panelGroupRef}
+          defaultLayout={defaultLayout}
+          onLayoutChanged={onLayoutChanged}
+        >
           <Panel id="player" defaultSize="70%" minSize="55%">
-            {/* Coluna com a mesma altura da sidebar (a página não rola):
+            {/* Coluna com a mesma altura da sidebar (aplicada pelo efeito acima):
                 - visão geral (sem aula): rola dentro da coluna e a sidebar fica
                   sempre à vista ao clicar num módulo lá embaixo
                 - documento (PDF/HTML/TXT): o visualizador ocupa o que sobra
-                - vídeo: altura natural (16:9 + barras) */}
+                - vídeo: altura natural (16:9 + barras), no mínimo a da sidebar;
+                  se passar da janela, a página rola e a sidebar fica presa */}
             <div
               ref={contentRef}
               className={`w-full bg-card rounded-md ${
                 !selectedLesson
-                  ? "overflow-y-auto overscroll-contain"
+                  ? "sticky top-2 overflow-y-auto overscroll-contain"
                   : isDocumentSelected
-                    ? "overflow-hidden"
-                    : "max-h-max h-full"
+                    ? "sticky top-2 overflow-hidden"
+                    : ""
               }`}
-              style={(!selectedLesson || isDocumentSelected) && sidebarMaxHeight ? { height: sidebarMaxHeight } : undefined}
             >
               <LessonViewer
                 lesson={selectedLesson}
@@ -559,7 +599,7 @@ export default function CoursePage() {
             <CourseSidebar
               sidebarRef={sidebarRef}
               courseTitle={courseTitle}
-              maxHeight={sidebarMaxHeight}
+              className="sticky top-2"
               courseId={courseId}
               isSidebarHeaderOpen={isSidebarHeaderOpen}
               onToggleSidebarHeader={() => setIsSidebarHeaderOpen((v) => !v)}

@@ -20,6 +20,9 @@ import { FocusMiniWidget } from "@/components/focus/focus-mini-widget";
 function AppContent() {
   const location = useLocation();
   const isPopup = location.pathname === "/notas-popup";
+  // Página do curso (desktop): os painéis ocupam a janela inteira — sem
+  // rodapé e só 8px de respiro embaixo (PANE_BOTTOM_GAP em pages/course.tsx)
+  const isCoursePage = /^\/cursos\/[^/]+\/?$/.test(location.pathname);
 
   if (isPopup) {
     return (
@@ -36,7 +39,7 @@ function AppContent() {
     <>
       <Header />
       <Toaster position="bottom-right" richColors expand={false} visibleToasts={1} />
-      <main className="p-6">
+      <main className={isCoursePage ? "p-6 lg:pb-2" : "p-6"}>
         <ErrorBoundary>
           <Routes>
             <Route path="/" element={<HomeScreen />} />
@@ -49,7 +52,7 @@ function AppContent() {
         </ErrorBoundary>
         <FocusMiniWidget />
       </main>
-      <Footer />
+      <Footer className={isCoursePage ? "lg:hidden" : undefined} />
     </>
   );
 }

@@ -1,8 +1,8 @@
-type Props = {};
+type Props = { className?: string };
 
-export default function Footer({}: Props) {
+export default function Footer({ className = "" }: Props) {
   return (
-    <footer className=" py-6">
+    <footer className={`py-6 ${className}`}>
       <div className="container mx-auto text-center">
         <blockquote className="text-sm italic">
           "Se você deseja fazer uma torta de maçã do zero, você deve, primeiro,

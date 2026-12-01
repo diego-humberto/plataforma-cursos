@@ -227,6 +227,22 @@ h2 {
   color: hsl(var(--primary-foreground));
 }
 
+/* Página do curso (desktop): a área dos painéis tem sempre a altura da
+   janela. Os painéis crescem/encolhem dentro dela conforme a página rola
+   (pages/course.tsx) — como esta altura é fixa, o tamanho da rolagem da
+   página não muda enquanto eles se ajustam. */
+.course-panels {
+  min-height: max(400px, calc(100vh - 16px));
+}
+
+/* A lib põe overflow:hidden inline no Group e em cada Panel; isso os torna
+   contêineres de rolagem e anula o position:sticky da sidebar. "clip"
+   continua cortando o conteúdo sem criar contêiner de rolagem. */
+.course-panels,
+.course-panels > [data-panel] {
+  overflow: clip !important;
+}
+
 /* Divisor entre player e sidebar: painéis colados, separados por uma
    linha de 1px. A área de arraste real (hitbox) tem 15px, invisível,
    estendida por cima das bordas dos painéis via ::before. */
