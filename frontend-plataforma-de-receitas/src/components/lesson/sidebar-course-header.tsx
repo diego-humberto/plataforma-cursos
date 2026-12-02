@@ -6,12 +6,11 @@ import { useMemo } from "react";
 type Props = {
   title?: string;
   modules: NestedModules;
-  isFiltered: boolean;
 };
 
 /** Cabeçalho fixo da sidebar: nome do curso, contagens e progresso */
-export default function SidebarCourseHeader({ title, modules, isFiltered }: Props) {
-  const lessons = useAllLessons(modules, isFiltered);
+export default function SidebarCourseHeader({ title, modules }: Props) {
+  const lessons = useAllLessons(modules);
   const stats = useMemo(() => computeCourseStats(lessons), [lessons]);
   const percent = Math.round(stats.percent);
 

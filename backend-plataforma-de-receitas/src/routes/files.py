@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, send_file, send_from_directory, c
 import os
 import subprocess
 import shutil
+import sys
 import threading
 import time
 
@@ -10,11 +11,30 @@ from video_utils import open_video
 bp = Blueprint('files', __name__)
 
 
+def _force_foreground(hwnd):
+    """Traz uma janela para a frente. Necessário porque janelas abertas pelo
+    backend (processo em segundo plano) nascem atrás do navegador e sem foco —
+    o Windows bloqueia SetForegroundWindow de processos em background, então
+    usamos o truque do Alt sintético para liberar."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    # Alt sintético: libera a permissão de SetForegroundWindow
+    user32.keybd_event(0xA4, 0, 0, 0)       # VK_LMENU down
+    user32.keybd_event(0xA4, 0, 0x0002, 0)  # VK_LMENU up
+    # Só restaura se estiver minimizada: SW_RESTORE numa janela maximizada
+    # tiraria ela do modo maximizado
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
+    # Reforço: passa por cima do navegador mesmo se o foco for negado
+    SWP_NOMOVE_NOSIZE = 0x0002 | 0x0001
+    user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE_NOSIZE)  # TOPMOST
+    user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, SWP_NOMOVE_NOSIZE)  # NOTOPMOST
+
+
 def _bring_process_window_to_front(pid, timeout=6.0):
-    """Traz a janela de um processo para a frente. Necessário porque janelas
-    abertas pelo backend (processo em segundo plano) nascem atrás do navegador
-    e sem foco — o Windows bloqueia SetForegroundWindow de processos em
-    background, então usamos o truque do Alt sintético para liberar."""
+    """Espera a janela de um processo aparecer e traz para a frente."""
     import ctypes
     from ctypes import wintypes
 
@@ -36,18 +56,106 @@ def _bring_process_window_to_front(pid, timeout=6.0):
         found.clear()
         user32.EnumWindows(enum_cb, 0)
         if found:
-            hwnd = found[0]
-            # Alt sintético: libera a permissão de SetForegroundWindow
-            user32.keybd_event(0xA4, 0, 0, 0)       # VK_LMENU down
-            user32.keybd_event(0xA4, 0, 0x0002, 0)  # VK_LMENU up
-            user32.ShowWindow(hwnd, 9)              # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
-            # Reforço: passa por cima do navegador mesmo se o foco for negado
-            SWP_NOMOVE_NOSIZE = 0x0002 | 0x0001
-            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE_NOSIZE)  # TOPMOST
-            user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, SWP_NOMOVE_NOSIZE)  # NOTOPMOST
+            _force_foreground(found[0])
             return
         time.sleep(0.15)
+
+
+def _explorer_windows():
+    """Janelas visíveis do Explorer ({hwnd: título}), da frente para o fundo."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    windows = {}
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def enum_cb(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(512)
+            user32.GetClassNameW(hwnd, buf, 512)
+            if buf.value == 'CabinetWClass':
+                user32.GetWindowTextW(hwnd, buf, 512)
+                windows[hwnd] = buf.value
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    return windows
+
+
+def _bring_explorer_to_front(known, folder, timeout=4.0):
+    """Garante que a janela do Explorer aberta pelo "Mostrar na pasta" fique
+    na frente do navegador. `known` são as janelas que já existiam antes."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    names = (folder, os.path.basename(folder))
+    start = time.time()
+    while time.time() - start < timeout:
+        windows = _explorer_windows()
+        if user32.GetForegroundWindow() in windows:
+            return  # o Explorer veio para a frente sozinho
+        # Pequena espera antes de forçar, para não brigar com o próprio Explorer
+        if time.time() - start >= 0.5:
+            # Janela nova; ou, se a pasta já estava aberta, a que mostra a pasta
+            # (o título é o nome ou o caminho da pasta; o Windows 11 acrescenta
+            # " – Explorador de Arquivos", com travessão)
+            target = next((h for h in windows if h not in known), None) or next(
+                (h for h, title in windows.items()
+                 if any(title == n or title.startswith((n + ' – ', n + ' - ')) for n in names)),
+                None,
+            )
+            if target:
+                _force_foreground(target)
+                return
+        time.sleep(0.1)
+
+
+def _reveal_in_explorer(file_path):
+    """Abre a pasta do arquivo no Explorer com o arquivo selecionado.
+
+    Usa a API do Shell em vez de `explorer /select,<caminho>`: funciona com
+    vírgulas no caminho (comuns nos nomes dos cursos) e com caminhos acima de
+    260 caracteres, e reaproveita a janela se a pasta já estiver aberta."""
+    import ctypes
+    from ctypes import wintypes
+
+    shell32 = ctypes.WinDLL('shell32')
+    ole32 = ctypes.WinDLL('ole32')
+    # Ponteiros de 64 bits: sem os tipos o ctypes truncaria para int de 32
+    shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    shell32.ILFree.restype = None
+    shell32.SHOpenFolderAndSelectItems.argtypes = [
+        ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long  # HRESULT
+    ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+    ole32.CoInitialize.restype = ctypes.c_long
+
+    known = set(_explorer_windows())
+
+    # COM por thread: cada requisição do Flask roda numa thread própria
+    com_started = ole32.CoInitialize(None) >= 0
+    try:
+        pidl = shell32.ILCreateFromPathW(file_path)
+        if not pidl:
+            raise OSError('caminho nao reconhecido pelo Explorer')
+        try:
+            hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+        finally:
+            shell32.ILFree(pidl)
+        if hr < 0:
+            raise OSError(f'erro do Explorer 0x{hr & 0xFFFFFFFF:08X}')
+    finally:
+        if com_started:
+            ole32.CoUninitialize()
+
+    threading.Thread(
+        target=_bring_explorer_to_front,
+        args=(known, os.path.dirname(file_path)),
+        daemon=True,
+    ).start()
 
 
 @bp.route('/')
@@ -114,6 +222,29 @@ def open_file_externally():
             return jsonify({'message': 'Arquivo aberto com sucesso.'})
         except Exception as e:
             return jsonify({'error': f'Nao foi possivel abrir o arquivo: {str(e)}'}), 500
+
+
+@bp.route('/api/reveal-file', methods=['POST'])
+def reveal_file_in_folder():
+    """Abre a pasta do arquivo no gerenciador de arquivos, com ele selecionado
+    (para abrir em programas que não aparecem no "Abrir com...")."""
+    data = request.get_json(silent=True) or {}
+    file_path = data.get('path', '')
+
+    if not file_path or not os.path.isfile(file_path):
+        return jsonify({'error': 'Arquivo nao encontrado.'}), 404
+
+    file_path = os.path.normpath(file_path)
+    try:
+        if os.name == 'nt':
+            _reveal_in_explorer(file_path)
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', '-R', file_path])
+        else:
+            subprocess.Popen(['xdg-open', os.path.dirname(file_path)])
+        return jsonify({'message': 'Pasta aberta.'})
+    except Exception as e:
+        return jsonify({'error': f'Nao foi possivel abrir a pasta: {str(e)}'}), 500
 
 
 @bp.route('/api/validate-app', methods=['POST'])

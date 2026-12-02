@@ -397,31 +397,18 @@ export default function CoursePage() {
   // Ctrl+K para focar busca de aulas
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        handleTabChange("aulas");
-        requestAnimationFrame(() => searchInputRef.current?.focus());
+        if (activeTab !== "aulas") handleTabChange("aulas");
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleTabChange]);
-
-  const filteredModules = useMemo(() => {
-    if (!lessonSearch.trim()) return modules;
-    const term = lessonSearch.toLowerCase();
-    const result: NestedModules = {};
-    for (const [section, subgroups] of Object.entries(modules)) {
-      for (const [sub, lessons] of Object.entries(subgroups)) {
-        const matched = lessons.filter((l) => l.title.toLowerCase().includes(term));
-        if (matched.length > 0) {
-          if (!result[section]) result[section] = {};
-          result[section][sub] = matched;
-        }
-      }
-    }
-    return result;
-  }, [modules, lessonSearch]);
+  }, [handleTabChange, activeTab]);
 
   // Aulas da mesma subpasta (siblings) para navegação rápida acima do player
   const siblingLessons = useMemo(() => {
@@ -607,8 +594,9 @@ export default function CoursePage() {
               onTabChange={handleTabChange}
               lessonSearch={lessonSearch}
               onLessonSearchChange={setLessonSearch}
-              filteredModules={filteredModules}
-              emptyDirs={lessonSearch ? [] : emptyDirs}
+              searchInputRef={searchInputRef}
+              modules={modules}
+              emptyDirs={emptyDirs}
               onToggleLesson={handleToggleLesson}
               onBatchToggle={handleBatchToggle}
               moduleLinks={moduleLinks}
@@ -658,8 +646,9 @@ export default function CoursePage() {
             onTabChange={handleTabChange}
             lessonSearch={lessonSearch}
             onLessonSearchChange={setLessonSearch}
-            filteredModules={filteredModules}
-            emptyDirs={lessonSearch ? [] : emptyDirs}
+            searchInputRef={searchInputRef}
+            modules={modules}
+            emptyDirs={emptyDirs}
             onToggleLesson={handleToggleLesson}
             onBatchToggle={handleBatchToggle}
             moduleLinks={moduleLinks}

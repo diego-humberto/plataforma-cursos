@@ -3,33 +3,39 @@ import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Lesson, NestedModules } from "@/models/models";
 import { compareNames, isDocumentLesson, lessonExt, sectionOf } from "@/utils/course-stats";
+import { filterLessons } from "@/utils/lesson-search";
 import { getPdfOpenApp } from "@/utils/pdf-open-app";
 import { ExternalLink, FileText, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Input } from "../ui/input";
+import FileActionsMenu from "./file-actions-menu";
+import HighlightText from "./highlight-text";
 
 type Props = {
   modules: NestedModules;
-  isFiltered: boolean;
   selectedLessonId: number | null;
   onOpenLesson: (id: number) => void;
   apiUrl: string;
 };
+
+// Ações da linha: discretas até passar o mouse
+const ROW_ACTION =
+  "p-1 rounded text-muted-foreground opacity-60 group-hover:opacity-100 hover:text-foreground hover:bg-neutral-200 dark:hover:bg-neutral-700 transition";
 
 const EXT_BADGE: Record<string, string> = {
   pdf: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-200 dark:border-red-800",
   html: "bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-800",
 };
 
-function useCourseDocuments(modules: NestedModules, isFiltered: boolean): Lesson[] {
-  const lessons = useAllLessons(modules, isFiltered);
+function useCourseDocuments(modules: NestedModules): Lesson[] {
+  const lessons = useAllLessons(modules);
   return useMemo(() => lessons.filter(isDocumentLesson), [lessons]);
 }
 
 /** Contador da aba "Materiais" */
-export function MaterialsCount({ modules, isFiltered }: { modules: NestedModules; isFiltered: boolean }) {
-  const count = useCourseDocuments(modules, isFiltered).length;
+export function MaterialsCount({ modules }: { modules: NestedModules }) {
+  const count = useCourseDocuments(modules).length;
   if (count === 0) return null;
   return (
     <span className="inline-flex items-center justify-center h-4 min-w-4 px-1 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300 text-[10px] font-bold tabular-nums">
@@ -39,21 +45,24 @@ export function MaterialsCount({ modules, isFiltered }: { modules: NestedModules
 }
 
 /** Aba "Materiais": todos os PDFs/HTML/TXT do curso, agrupados por módulo */
-export default function CourseMaterials({ modules, isFiltered, selectedLessonId, onOpenLesson, apiUrl }: Props) {
-  const documents = useCourseDocuments(modules, isFiltered);
+export default function CourseMaterials({ modules, selectedLessonId, onOpenLesson, apiUrl }: Props) {
+  const documents = useCourseDocuments(modules);
   const [filter, setFilter] = useState("");
 
-  const groups = useMemo(() => {
-    const term = filter.trim().toLowerCase();
+  // Sem acento, palavras em qualquer ordem, nome do arquivo ou das pastas
+  const { groups, tokens } = useMemo(() => {
+    const filtered = filter.trim() ? filterLessons(documents, filter) : { lessons: documents, tokens: [] };
     const bySection = new Map<string, Lesson[]>();
-    for (const doc of documents) {
-      if (term && !doc.title.toLowerCase().includes(term) && !doc.module.toLowerCase().includes(term)) continue;
+    for (const doc of filtered.lessons) {
       const section = sectionOf(doc);
       const list = bySection.get(section);
       if (list) list.push(doc);
       else bySection.set(section, [doc]);
     }
-    return [...bySection.entries()].sort((a, b) => compareNames(a[0], b[0]));
+    return {
+      groups: [...bySection.entries()].sort((a, b) => compareNames(a[0], b[0])),
+      tokens: filtered.tokens,
+    };
   }, [documents, filter]);
 
   async function openExternally(e: React.MouseEvent, doc: Lesson) {
@@ -81,7 +90,7 @@ export default function CourseMaterials({ modules, isFiltered, selectedLessonId,
 
   return (
     <div className="pb-3">
-      <div className="sticky top-0 z-10 bg-card px-3 py-2">
+      <div className="sticky -top-px z-10 bg-card px-3 pt-[9px] pb-2">
         <div className="relative">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
           <Input
@@ -148,17 +157,26 @@ export default function CourseMaterials({ modules, isFiltered, selectedLessonId,
                   {ext}
                 </code>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-medium leading-snug line-clamp-2 break-words">{doc.title}</p>
-                  {subPath && <p className="mt-0.5 text-[10px] text-muted-foreground truncate">{subPath}</p>}
+                  <p className="text-xs font-medium leading-snug line-clamp-2 break-words">
+                    <HighlightText text={doc.title} tokens={tokens} />
+                  </p>
+                  {subPath && (
+                    <p className="mt-0.5 text-[10px] text-muted-foreground truncate">
+                      <HighlightText text={subPath} tokens={tokens} />
+                    </p>
+                  )}
                 </div>
-                <button
-                  onClick={(e) => openExternally(e, doc)}
-                  className="p-1 -my-0.5 rounded text-muted-foreground opacity-60 group-hover:opacity-100 hover:text-foreground hover:bg-neutral-200 dark:hover:bg-neutral-700 transition"
-                  title="Abrir externamente"
-                  aria-label="Abrir externamente"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-0.5 -my-0.5 shrink-0">
+                  <button
+                    onClick={(e) => openExternally(e, doc)}
+                    className={ROW_ACTION}
+                    title="Abrir externamente"
+                    aria-label="Abrir externamente"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
+                  <FileActionsMenu path={doc.pdf_url || doc.video_url || ""} apiUrl={apiUrl} className={ROW_ACTION} />
+                </div>
               </div>
             );
           })}

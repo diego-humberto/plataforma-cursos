@@ -592,9 +592,18 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
       // do curso): abrir a seção dela, senão a lista só rolava até o
       // cabeçalho fechado e parecia que nada tinha acontecido
       const sectionTitle = path.split("/")[0];
-      if (sortedSections.some(([title]) => title === sectionTitle)) {
+      const section = sortedSections.find(([title]) => title === sectionTitle);
+      if (section) {
         const value = sectionValueOf(sectionTitle);
         setOpenSections((prev) => (prev.includes(value) ? prev : [...prev, value]));
+        // Pasta dentro do módulo (ex.: resultado da busca): abrir também o
+        // subgrupo e as subpastas até ela, pelo caminho de uma aula de lá
+        if (path !== sectionTitle) {
+          const inFolder = Object.values(section[1]).flat();
+          const lesson =
+            inFolder.find((l) => l.module === path) ?? inFolder.find((l) => l.module.startsWith(path + "/"));
+          if (lesson) openPathToLesson(lesson.id);
+        }
       }
       scrollToTarget(() => findFolderHeader(rootRef.current, path), "top");
     };

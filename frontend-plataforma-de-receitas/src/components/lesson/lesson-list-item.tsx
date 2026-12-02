@@ -8,16 +8,23 @@ import useApiUrl from "@/hooks/useApiUrl";
 import useDailyReadings from "@/hooks/useDailyReadings";
 import { getPdfOpenApp } from "@/utils/pdf-open-app";
 import { cn } from "@/lib/utils";
-import { AppWindow, BookmarkCheck, BookmarkPlus, ExternalLink } from "lucide-react";
+import { BookmarkCheck, BookmarkPlus, ExternalLink } from "lucide-react";
+import FileActionsMenu from "./file-actions-menu";
+import HighlightText from "./highlight-text";
 
-// Ações pequenas do card (abrir externamente, leituras): alvo de ~22px
+// Ações pequenas do card (abrir externamente, leituras, mais opções): alvo de ~22px
 const ICON_BUTTON =
   "p-1 -my-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors";
 
 type Props = {
   lesson: Lesson;
   selectedLessonId: number | undefined;
-  index: number;
+  /** Posição na pasta; omitida nos resultados da busca */
+  index?: number;
+  /** Palavras da busca a destacar no nome */
+  highlight?: string[];
+  /** Linha baixa: nome e etiquetas lado a lado quando cabem (resultados da busca) */
+  compact?: boolean;
   onSelect: () => void;
   onToggleCompleted: (lessonId: number, isCompleted: boolean) => void;
 };
@@ -26,6 +33,8 @@ const LessonListItem = memo(function LessonListItem({
   lesson,
   selectedLessonId,
   index,
+  highlight,
+  compact = false,
   onSelect,
   onToggleCompleted,
 }: Props) {
@@ -56,15 +65,14 @@ const LessonListItem = memo(function LessonListItem({
     onToggleCompleted(lesson.id, next);
   }
 
-  async function openExternally(e: React.MouseEvent, chooseApp = false) {
+  async function openExternally(e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     try {
       await api.post(`${apiUrl}/api/open-file`, {
         path: filePath,
-        choose_app: chooseApp,
         // Programa configurado nas Configurações (só para PDFs)
-        app_path: !chooseApp && isPdf ? getPdfOpenApp() : "",
+        app_path: isPdf ? getPdfOpenApp() : "",
       });
     } catch {
       toast.error("Erro ao abrir arquivo.");
@@ -110,7 +118,8 @@ const LessonListItem = memo(function LessonListItem({
       }}
       className={cn(
         // Linha leve (sem caixa por aula): destaque só na aula atual
-        "flex items-start gap-3 w-full my-0.5 px-3 py-2.5 border-l-2 rounded-md transition-colors cursor-pointer",
+        "flex items-start gap-3 w-full my-0.5 border-l-2 rounded-md transition-colors cursor-pointer",
+        compact ? "px-2 py-1.5" : "px-3 py-2.5",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60",
         isSelected
           ? "border-purple-500 bg-purple-50 dark:bg-purple-500/10"
@@ -118,13 +127,20 @@ const LessonListItem = memo(function LessonListItem({
       )}
     >
       <div className="flex-1 flex items-start gap-2 min-w-0">
-        <span className="text-xs text-muted-foreground font-mono w-6 shrink-0 text-right mt-0.5">
-          {index}
-        </span>
+        {index !== undefined && (
+          <span className="text-xs text-muted-foreground font-mono w-6 shrink-0 text-right mt-0.5">
+            {index}
+          </span>
+        )}
 
-        <div className="flex-1 flex flex-col gap-1.5 min-w-0">
+        <div
+          className={cn(
+            "flex-1 flex min-w-0",
+            compact ? "flex-wrap items-center gap-x-2 gap-y-1" : "flex-col gap-1.5"
+          )}
+        >
           <p className="text-xs font-medium leading-snug text-left break-words">
-            {lesson.title}
+            <HighlightText text={lesson.title} tokens={highlight} />
           </p>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -146,24 +162,14 @@ const LessonListItem = memo(function LessonListItem({
             )}
 
             {isDocument && (
-              <>
-                <button
-                  onClick={(e) => openExternally(e)}
-                  className={ICON_BUTTON}
-                  title="Abrir externamente"
-                  aria-label="Abrir externamente"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={(e) => openExternally(e, true)}
-                  className={ICON_BUTTON}
-                  title="Abrir com... (escolher programa)"
-                  aria-label="Abrir com... (escolher programa)"
-                >
-                  <AppWindow className="h-3.5 w-3.5" />
-                </button>
-              </>
+              <button
+                onClick={openExternally}
+                className={ICON_BUTTON}
+                title="Abrir externamente"
+                aria-label="Abrir externamente"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
             )}
 
             {isPdf && (
@@ -180,6 +186,12 @@ const LessonListItem = memo(function LessonListItem({
                   <BookmarkPlus className="h-3.5 w-3.5" />
                 )}
               </button>
+            )}
+
+            {/* "Abrir com…", mostrar na pasta e copiar caminho ficam num menu
+                só, para o card não virar uma fileira de ícones */}
+            {isDocument && (
+              <FileActionsMenu path={filePath} apiUrl={apiUrl} className={ICON_BUTTON} />
             )}
           </div>
         </div>
@@ -206,7 +218,9 @@ const LessonListItem = memo(function LessonListItem({
     prev.lesson.id === next.lesson.id &&
     prev.lesson.isCompleted === next.lesson.isCompleted &&
     prev.selectedLessonId === next.selectedLessonId &&
-    prev.index === next.index
+    prev.index === next.index &&
+    prev.highlight === next.highlight &&
+    prev.compact === next.compact
   );
 });
 
