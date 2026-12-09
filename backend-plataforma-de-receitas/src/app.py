@@ -112,6 +112,16 @@ class ModuleLink(db.Model):
     questions_url = db.Column(db.Text, nullable=False)
     course = db.relationship('Course', backref=db.backref('module_links', lazy=True))
 
+
+class ModuleFavorite(db.Model):
+    """Módulo (pasta de 1º nível do curso) marcado como favorito."""
+    __tablename__ = 'module_favorite'
+    __table_args__ = (db.UniqueConstraint('course_id', 'module_name'),)
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.Integer, db.ForeignKey('course.id'), nullable=False)
+    module_name = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=db.func.now())
+
 from routes import register_blueprints
 register_blueprints(app)
 

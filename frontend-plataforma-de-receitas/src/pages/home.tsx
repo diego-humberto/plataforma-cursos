@@ -20,6 +20,7 @@ import { useNavigate } from "react-router-dom";
 import StudyHeatmap from "@/components/study-heatmap";
 import { DailyReadingsDrawer } from "@/components/daily-readings-drawer";
 import { getLastViewedLesson } from "@/utils/utils";
+import { lessonFolderLabel } from "@/utils/continue-lesson";
 import { Lesson } from "@/models/models";
 import { formatDuration } from "@/utils/format-duration";
 
@@ -249,21 +250,32 @@ export default function HomeScreen() {
           const { course, lesson } = lastWatched;
           const ext = (lesson.video_url || lesson.pdf_url || "").split(".").pop()?.toLowerCase() || "";
           const isVideo = ["mp4", "avi", "mov", "wmv", "flv", "mkv", "webm"].includes(ext);
+          // O arquivo costuma se chamar só "01. aula" ou "texto": as pastas
+          // (aula e módulo) é que dizem onde o usuário parou
+          const folder = lessonFolderLabel(lesson);
+          const moduleName = (lesson.module || "").split("/")[0];
           return (
             <button
               onClick={() => navigate(`/cursos/${course.id}`)}
-              className="flex items-center gap-3 px-4 py-3 rounded-lg border border-purple-200 dark:border-purple-500/20 bg-purple-50/50 dark:bg-purple-500/5 hover:bg-purple-50 dark:hover:bg-purple-500/10 transition-colors cursor-pointer group"
+              title={[course.name, moduleName, folder, lesson.title].filter(Boolean).join("\n")}
+              className="flex min-w-0 items-center gap-3 px-4 py-3 rounded-lg border border-purple-200 dark:border-purple-500/20 bg-purple-50/50 dark:bg-purple-500/5 hover:bg-purple-50 dark:hover:bg-purple-500/10 transition-colors cursor-pointer group"
             >
               <div className="flex items-center justify-center h-8 w-8 rounded-full bg-purple-500/10 shrink-0 group-hover:bg-purple-500/20 transition-colors">
                 <Play className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400 fill-current" />
               </div>
-              <div className="text-left">
+              <div className="min-w-0 text-left">
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-purple-600 dark:text-purple-400 mb-0.5">
                   Continuar de onde parou
                 </p>
-                <p className="text-sm font-medium truncate max-w-[260px]">{lesson.title}</p>
+                <p className="text-sm font-medium truncate max-w-[420px]">
+                  {folder || lesson.title}
+                  {folder && <span className="font-normal text-muted-foreground"> · {lesson.title}</span>}
+                </p>
                 <div className="flex items-center gap-1.5 mt-0.5">
-                  <span className="text-[10px] text-muted-foreground">{course.name}</span>
+                  <span className="text-[10px] text-muted-foreground truncate max-w-[340px]">
+                    {moduleName ? `${moduleName} · ` : ""}
+                    {course.name}
+                  </span>
                   {ext && (
                     <code className={`px-1 py-0 rounded text-[9px] uppercase font-semibold border ${
                       isVideo

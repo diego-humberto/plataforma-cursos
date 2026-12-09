@@ -14,7 +14,7 @@ import {
 
 import { toast } from "sonner";
 import ProgressCard from "../progress-card";
-import { ArrowDown, ArrowUp, LocateFixed, CheckCircle2, ChevronDown, ChevronRight, FolderOpen, Paperclip, FileText, MoreVertical, ExternalLink, Link2, Plus, Pencil, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, LocateFixed, CheckCircle2, ChevronDown, ChevronRight, FolderOpen, Paperclip, FileText, MoreVertical, ExternalLink, Link2, Plus, Pencil, Star, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
@@ -26,9 +26,11 @@ import {
   DialogTitle,
   DialogDescription,
 } from "../ui/dialog";
-import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import { createModuleLink, updateModuleLink, deleteModuleLink, getDistinctLabels, type ModuleLinks } from "@/services/moduleLinks";
 import { SIDEBAR_REVEAL_EVENT } from "@/utils/sidebar-events";
+import useModuleFavorites from "@/hooks/useModuleFavorites";
+import FavoriteStar from "./favorite-star";
 
 type Props = {
   modules: NestedModules;
@@ -300,8 +302,8 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
     }
   }, [apiUrl, dialogModule, moduleLinks, onModuleLinksChange]);
 
-  // Seções ordenadas (memoizado para índice estável)
-  const sortedSections = useMemo(() =>
+  // Seções na ordem do curso (memoizado para índice estável)
+  const courseOrderSections = useMemo(() =>
     Object.entries(modules).sort((a, b) =>
       a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: "base" })
     ),
@@ -309,8 +311,8 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
   );
 
   // Pré-computar groupedNodes para todas as seções (evita recálculo a cada render)
-  const sectionGroupedNodes = useMemo(() =>
-    sortedSections.map(([sectionTitle, subgroups]) => {
+  const courseOrderGroupedNodes = useMemo(() =>
+    courseOrderSections.map(([sectionTitle, subgroups]) => {
       const subgroupEntries = Object.entries(subgroups);
       // Pastas divisórias desta seção viram nós sem aulas (cabeçalhos)
       for (const dir of emptyDirs) {
@@ -323,8 +325,65 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
       );
       return toGroupedNodes(subgroupEntries);
     }),
-    [sortedSections, emptyDirs]
+    [courseOrderSections, emptyDirs]
   );
+
+  // Módulos favoritos ficam fixados no topo da lista (cada grupo na ordem do
+  // curso). Só reordena o que já foi calculado: favoritar não refaz a árvore.
+  // sortedSections[i] ↔ sectionGroupedNodes[i]
+  const { isFavorite, toggleFavorite } = useModuleFavorites(courseId);
+  const { sortedSections, sectionGroupedNodes, favoriteCount } = useMemo(() => {
+    const favorites: number[] = [];
+    const others: number[] = [];
+    courseOrderSections.forEach(([title], i) => (isFavorite(title) ? favorites : others).push(i));
+    if (favorites.length === 0) {
+      return { sortedSections: courseOrderSections, sectionGroupedNodes: courseOrderGroupedNodes, favoriteCount: 0 };
+    }
+    const order = [...favorites, ...others];
+    return {
+      sortedSections: order.map((i) => courseOrderSections[i]),
+      sectionGroupedNodes: order.map((i) => courseOrderGroupedNodes[i]),
+      favoriteCount: favorites.length,
+    };
+  }, [courseOrderSections, courseOrderGroupedNodes, isFavorite]);
+
+  // Favoritar move o módulo de lugar na lista: a rolagem acompanha, para ele
+  // continuar sob o mouse (senão sumia da tela e parecia que nada aconteceu)
+  const movedSectionRef = useRef<{ title: string; top: number } | null>(null);
+  const handleToggleFavorite = useCallback((sectionTitle: string) => {
+    const header = findFolderHeader(rootRef.current, sectionTitle);
+    movedSectionRef.current = header ? { title: sectionTitle, top: header.getBoundingClientRect().top } : null;
+    toggleFavorite(sectionTitle);
+  }, [toggleFavorite]);
+
+  useLayoutEffect(() => {
+    const moved = movedSectionRef.current;
+    if (!moved) return;
+    movedSectionRef.current = null;
+    const container = rootRef.current?.closest<HTMLElement>("[data-course-sidebar]");
+    if (!container) return;
+    // O ajuste é feito aqui: sem desligar o "scroll anchoring" do navegador
+    // ele compensava de novo por cima e a lista andava o dobro
+    container.style.overflowAnchor = "none";
+    let raf = 0;
+    let frame = 0;
+    const keepInPlace = () => {
+      const header = findFolderHeader(rootRef.current, moved.title);
+      if (header) {
+        const delta = header.getBoundingClientRect().top - moved.top;
+        if (Math.abs(delta) > 1) container.scrollTop += delta;
+      }
+      // Alguns quadros: as alturas das aulas fora da tela (content-visibility)
+      // só se acertam depois que o módulo é reinserido
+      if (++frame < 6) raf = requestAnimationFrame(keepInPlace);
+      else container.style.overflowAnchor = "";
+    };
+    keepInPlace();
+    return () => {
+      cancelAnimationFrame(raf);
+      container.style.overflowAnchor = "";
+    };
+  }, [sortedSections]);
 
   // Estado controlado: seções abertas (outer accordion)
   const [openSections, setOpenSections] = useState<string[]>([]);
@@ -771,15 +830,31 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
             const sectionAllCompleted = isAllCompleted(allSectionLessons);
             const sectionSomeCompleted = isSomeCompleted(allSectionLessons);
             const sectionValue = sectionValueOf(sectionTitle);
+            const sectionIsFavorite = sectionIndex < favoriteCount;
+            // Cabeçalhos dos dois grupos (só quando há favoritos)
+            const groupLabel =
+              favoriteCount === 0
+                ? null
+                : sectionIndex === 0
+                  ? "Favoritos"
+                  : sectionIndex === favoriteCount
+                    ? "Demais módulos"
+                    : null;
 
             return (
+              <Fragment key={sectionValue}>
+              {groupLabel && (
+                <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {sectionIsFavorite && <Star className="h-3 w-3 fill-amber-400 text-amber-400" aria-hidden />}
+                  {groupLabel}
+                </div>
+              )}
               <AccordionItem
                 className={cn(
                   "p-2 transition-colors",
                   isActiveSection && "bg-purple-50/50 dark:bg-purple-900/10"
                 )}
                 value={sectionValue}
-                key={sectionValue}
                 data-folder-path={sectionTitle}
               >
                 <AccordionTrigger title={sectionTitle} className="hover:no-underline py-3">
@@ -803,6 +878,14 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
                       <span className="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">
                         {allSectionLessons.filter((l) => l.isCompleted).length}/{allSectionLessons.length}
                       </span>
+                      {/* Na linha de baixo: ao lado do título ele quebrava em 2 linhas */}
+                      <FavoriteStar
+                        active={sectionIsFavorite}
+                        name={sectionTitle}
+                        onToggle={() => handleToggleFavorite(sectionTitle)}
+                        className="-mx-1 p-1"
+                        iconClassName="h-3.5 w-3.5"
+                      />
                       <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
                           checked={sectionAllCompleted ? true : sectionSomeCompleted ? "indeterminate" : false}
@@ -979,6 +1062,7 @@ export default function ModuleList({ modules, emptyDirs = [], onToggleLesson, on
                   )}
                 </AccordionContent>
               </AccordionItem>
+              </Fragment>
             );
           })}
       </Accordion>

@@ -13,11 +13,14 @@ import {
   sectionOf,
 } from "@/utils/course-stats";
 import { formatDuration } from "@/utils/format-duration";
+import { lessonFolderLabel, pickContinueLesson } from "@/utils/continue-lesson";
 import { markResumeIntent } from "@/utils/resume-intent";
 import { getLastViewedLesson } from "@/utils/utils";
-import { Check, ChevronRight, FileText, Play } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import useModuleFavorites from "@/hooks/useModuleFavorites";
+import { Check, ChevronRight, FileText, Play, Star } from "lucide-react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { Button } from "../ui/button";
+import FavoriteStar from "./favorite-star";
 
 type Props = {
   courseId: string;
@@ -154,37 +157,47 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
     return { sections: summaries, ordered: [...bySection.values()].flat() };
   }, [lessons]);
 
-  // Última aula vista (localStorage) com os dados atuais da lista; se já foi
-  // concluída, sugere a próxima pendente depois dela
-  const next = useMemo(() => {
-    const last = getLastViewedLesson(courseId);
-    const lastIdx = last ? ordered.findIndex((l) => l.id === last.lesson.id) : -1;
-    if (lastIdx >= 0 && !ordered[lastIdx].isCompleted) {
-      return { lesson: ordered[lastIdx], label: "Continue de onde parou" };
-    }
-    const after = lastIdx >= 0 ? ordered.slice(lastIdx + 1).find((l) => !l.isCompleted) : undefined;
-    const pending = after ?? ordered.find((l) => !l.isCompleted);
-    if (pending) return { lesson: pending, label: lastIdx >= 0 ? "Próxima aula" : "Comece por aqui" };
-    return null;
-  }, [courseId, ordered]);
+  // Última aula aberta neste curso (localStorage), com os dados atuais da lista
+  const lastId = useMemo(() => getLastViewedLesson(courseId)?.lesson.id ?? null, [courseId]);
+  const last = useMemo(
+    () => (lastId == null ? null : ordered.find((l) => l.id === lastId) ?? null),
+    [ordered, lastId]
+  );
 
-  // Tempo atualizado da aula sugerida: a lista de aulas é do carregamento da
-  // página e não acompanha o progresso salvo enquanto se assiste
-  const nextId = next?.lesson.id;
-  const [fresh, setFresh] = useState<{ id: number; elapsed: number } | null>(null);
+  // Tempo atualizado dela: a lista de aulas é do carregamento da página e não
+  // acompanha o progresso salvo enquanto se assiste
+  const [fresh, setFresh] = useState<{ id: number; elapsed: number | null } | null>(null);
+  // Só se ela ainda existe no curso (a pasta pode ter saído do disco)
+  const lastInCourseId = last?.id ?? null;
   useEffect(() => {
-    if (nextId == null) return;
+    if (lastInCourseId == null) return;
     let cancelled = false;
     api
-      .get(`${apiUrl}/api/lessons/${nextId}`)
+      .get(`${apiUrl}/api/lessons/${lastInCourseId}`)
       .then((r) => {
-        if (!cancelled) setFresh({ id: nextId, elapsed: secondsOf(r.data?.elapsedTime) });
+        if (!cancelled) setFresh({ id: lastInCourseId, elapsed: secondsOf(r.data?.elapsedTime) });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setFresh({ id: lastInCourseId, elapsed: null });
+      });
     return () => {
       cancelled = true;
     };
-  }, [nextId, apiUrl]);
+  }, [lastInCourseId, apiUrl]);
+  // undefined = ainda buscando; null = a busca falhou (vale o tempo da lista)
+  const freshElapsed = fresh && fresh.id === lastInCourseId ? fresh.elapsed : undefined;
+  const lastElapsed = freshElapsed ?? secondsOf(last?.time_elapsed);
+
+  // Vídeo já marcado como concluído: continuar nele ou seguir para o próximo
+  // depende de onde parou — esperar o tempo atualizado evita o cartão trocar
+  // de aula na frente do usuário
+  const waitingLast = !!last && !!last.isCompleted && !isDocumentLesson(last) && freshElapsed === undefined;
+
+  // Continuar na última aula aberta ou seguir para a próxima (utils/continue-lesson)
+  const next = useMemo(
+    () => (waitingLast ? null : pickContinueLesson(ordered, lastId, lastElapsed)),
+    [waitingLast, ordered, lastId, lastElapsed]
+  );
 
   // Escolha explícita ("Continuar", "Assistir"): o player retoma direto, sem
   // perguntar "Continuar de / Começar do início"
@@ -193,14 +206,50 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
     onSelectLesson(lesson);
   };
 
+  // Módulos favoritos: atalho no topo (continuam também na ordem do curso)
+  const { isFavorite, toggleFavorite } = useModuleFavorites(courseId);
+  const favoriteSections = useMemo(() => sections.filter((s) => isFavorite(s.name)), [sections, isFavorite]);
+
+  const revealModule = (s: SectionSummary) =>
+    onRevealModule ? onRevealModule(s.path) : s.lessons[0] && open(s.firstPending ?? s.lessons[0]);
+
+  /** Linha clicável (role="button"): Enter/Espaço só quando o foco está nela */
+  const activateOnKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.currentTarget.click();
+    }
+  };
+
+  const moduleRowTitle = onRevealModule ? "Ver as aulas deste módulo na lista" : undefined;
+
+  const playPending = (s: SectionSummary) =>
+    s.firstPending ? (
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          open(s.firstPending!);
+        }}
+        className="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-purple-500/10 hover:text-purple-600"
+        title={`Assistir: ${s.firstPending.title}`}
+        aria-label={`Assistir a próxima aula pendente de ${s.name}`}
+      >
+        <Play className="h-4 w-4" />
+      </button>
+    ) : (
+      // Mantém as colunas (progresso, estrela) alinhadas com as outras linhas
+      <span className="w-7 shrink-0" aria-hidden />
+    );
+
   const nextSection = next ? sectionOf(next.lesson) : null;
-  const elapsed = next
-    ? fresh?.id === next.lesson.id
-      ? fresh.elapsed
-      : secondsOf(next.lesson.time_elapsed)
-    : 0;
+  const elapsed = next ? (next.lesson.id === lastId ? lastElapsed : secondsOf(next.lesson.time_elapsed)) : 0;
   const duration = next ? secondsOf(next.lesson.duration) : 0;
   const started = !!next && isVideoLesson(next.lesson) && elapsed > 5;
+  // O arquivo costuma se chamar só "01. aula" ou "texto": a pasta diz qual aula é
+  const nextFolder = next ? lessonFolderLabel(next.lesson) : "";
+  const previous = next?.kind === "next" ? next.previous : null;
+  const nextLabel =
+    next?.kind === "resume" ? "Continue de onde parou" : next?.kind === "next" ? "Próxima aula" : "Comece por aqui";
 
   return (
     <div className="space-y-5 rounded-md bg-card p-4 sm:p-6">
@@ -224,21 +273,27 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
       </div>
 
       {/* Continue de onde parou */}
-      {next ? (
+      {waitingLast ? (
+        // Mesma altura do cartão: a lista abaixo não pula quando ele chega
+        <div className="h-[150px] animate-pulse rounded-xl border bg-muted/40" aria-hidden />
+      ) : next ? (
         <div className="flex flex-col sm:flex-row gap-4 rounded-xl border bg-gradient-to-r from-purple-500/[0.06] to-transparent p-3">
           <button
             onClick={() => open(next.lesson)}
             className="sm:w-56 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
-            aria-label={`Abrir ${next.lesson.title}`}
+            aria-label={`Abrir ${nextFolder ? `${nextFolder} · ` : ""}${next.lesson.title}`}
           >
             <VideoThumb lesson={next.lesson} at={elapsed} apiUrl={apiUrl} />
           </button>
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 py-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-purple-600 dark:text-purple-400">
-              {next.label}
+              {nextLabel}
             </span>
-            <p className="text-base font-semibold leading-snug line-clamp-2">{next.lesson.title}</p>
+            <p className="text-base font-semibold leading-snug line-clamp-2" title={nextFolder || next.lesson.title}>
+              {nextFolder || next.lesson.title}
+            </p>
             <p className="text-xs text-muted-foreground">
+              {nextFolder && <span className="font-medium text-foreground/80">{next.lesson.title} · </span>}
               {started && duration > 0
                 ? `Você parou em ${formatDuration(elapsed)} · faltam ${Math.max(1, Math.round((duration - elapsed) / 60))} min`
                 : isDocumentLesson(next.lesson)
@@ -257,6 +312,17 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
               </Button>
               {nextSection && <span className="truncate text-xs text-muted-foreground">em {nextSection}</span>}
             </div>
+            {/* A última aula aberta já foi vista: o cartão segue em frente, mas ela continua a um clique */}
+            {previous && (
+              <button
+                onClick={() => onSelectLesson(previous)}
+                className="max-w-full self-start truncate rounded text-left text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60"
+                title="Abrir de novo a última aula que você viu"
+              >
+                Última vista: {lessonFolderLabel(previous) || previous.title}
+                {lessonFolderLabel(previous) && ` · ${previous.title}`}
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -266,6 +332,54 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
             Você concluiu todas as aulas deste curso.
           </div>
         )
+      )}
+
+      {/* Favoritos */}
+      {favoriteSections.length > 0 && (
+        <div>
+          <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold">
+            <Star className="h-4 w-4 fill-amber-400 text-amber-400" aria-hidden />
+            Favoritos
+          </h2>
+          {/* Colunas pela largura do painel (redimensionável), não da janela */}
+          <ul className="grid gap-2.5 grid-cols-[repeat(auto-fit,minmax(min(100%,24rem),1fr))]">
+            {favoriteSections.map((s) => {
+              const done = s.percent >= 100;
+              return (
+                <li key={s.name} className="min-w-0">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => revealModule(s)}
+                    onKeyDown={activateOnKey}
+                    title={moduleRowTitle}
+                    className={cn(
+                      "flex cursor-pointer items-center gap-1 rounded-lg border bg-card py-2.5 pl-4 pr-2 transition-colors hover:border-purple-400",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60"
+                    )}
+                  >
+                    <div className="mr-2 min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold" title={s.name}>{s.name}</p>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={cn("h-full rounded-full", done ? "bg-green-500" : "bg-purple-500")}
+                            style={{ width: `${s.percent}%` }}
+                          />
+                        </div>
+                        <span className="shrink-0 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                          {Math.round(s.percent)}% · {s.completed}/{s.lessons.length}
+                        </span>
+                      </div>
+                    </div>
+                    {playPending(s)}
+                    <FavoriteStar active name={s.name} onToggle={() => toggleFavorite(s.name)} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
 
       {/* Conteúdo do curso */}
@@ -293,14 +407,9 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
                 <div
                   role="button"
                   tabIndex={0}
-                  onClick={() => (onRevealModule ? onRevealModule(s.path) : s.lessons[0] && open(s.firstPending ?? s.lessons[0]))}
-                  onKeyDown={(e) => {
-                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                      e.preventDefault();
-                      (e.currentTarget as HTMLElement).click();
-                    }
-                  }}
-                  title={onRevealModule ? "Ver as aulas deste módulo na lista" : undefined}
+                  onClick={() => revealModule(s)}
+                  onKeyDown={activateOnKey}
+                  title={moduleRowTitle}
                   className={cn(
                     "group flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-lg border bg-card px-4 py-3 transition-colors hover:border-purple-400",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60",
@@ -330,19 +439,14 @@ export default function CourseOverview({ courseId, courseTitle, lessons, onSelec
                       {Math.round(s.percent)}%
                     </span>
                   </div>
-                  {s.firstPending && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        open(s.firstPending!);
-                      }}
-                      className="rounded-md p-1.5 text-muted-foreground hover:bg-purple-500/10 hover:text-purple-600"
-                      title={`Assistir: ${s.firstPending.title}`}
-                      aria-label={`Assistir a próxima aula pendente de ${s.name}`}
-                    >
-                      <Play className="h-4 w-4" />
-                    </button>
-                  )}
+                  <div className="-mx-2 flex shrink-0 items-center gap-1">
+                    <FavoriteStar
+                      active={isFavorite(s.name)}
+                      name={s.name}
+                      onToggle={() => toggleFavorite(s.name)}
+                    />
+                    {playPending(s)}
+                  </div>
                   <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
                 </div>
               </li>

@@ -5,7 +5,7 @@ import json
 import threading
 from datetime import datetime
 
-from app import db, Course, Lesson, Note, ModuleLink
+from app import db, Course, Lesson, Note, ModuleLink, ModuleFavorite
 from utils import list_and_register_lessons, scan_data_directory_and_register_courses, scan_progress, get_scan_lock, count_files_recursive
 
 bp = Blueprint('courses', __name__)
@@ -350,6 +350,7 @@ def delete_course(course_id):
     # Deletar links de questões dos módulos (senão o SQLAlchemy tenta
     # setar course_id=NULL e viola a constraint NOT NULL)
     ModuleLink.query.filter_by(course_id=course_id).delete(synchronize_session=False)
+    ModuleFavorite.query.filter_by(course_id=course_id).delete(synchronize_session=False)
 
     if course.fileCover:
         try:
